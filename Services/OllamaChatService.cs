@@ -1,0 +1,85 @@
+﻿using System.Net.Http.Json;
+using System.Text.Json.Serialization;
+using DocumentRAG.Models;
+using DocumentRAG.Services.Interfaces;
+
+namespace DocumentRAG.Services;
+
+public class OllamaChatService : IChatCompletionService
+{
+    private readonly HttpClient _httpClient;
+
+    public OllamaChatService(HttpClient httpClient)
+    {
+        _httpClient = httpClient;
+    }
+
+    public async Task<string> GenerateAnswerAsync(
+        string question,
+        List<RetrievedChunk> context)
+    {
+        var contextText = string.Join(
+            "\n\n",
+            context.Select((chunk, index) =>
+                $"Source {index + 1}:\n{chunk.Text}"));
+
+        var prompt = $"""
+            You are a helpful document assistant.
+
+            Answer the user's question using ONLY the provided context.
+
+            Rules:
+            1. Do not invent information.
+            2. If the answer is not available in the context, say:
+               "I could not find this information in the uploaded documents."
+            3. Give a clear and concise answer.
+            4. Do not mention information that is not supported by the context.
+
+            Context:
+            {contextText}
+
+            User Question:
+            {question}
+
+            Answer:
+            """;
+
+        var request = new
+        {
+            model = "llama3.2:1b",
+            messages = new[]
+            {
+                new
+                {
+                    role = "user",
+                    content = prompt
+                }
+            },
+            stream = false
+        };
+
+        var response = await _httpClient.PostAsJsonAsync(
+            "api/chat",
+            request);
+
+        response.EnsureSuccessStatusCode();
+
+        var result = await response.Content
+            .ReadFromJsonAsync<OllamaChatResponse>();
+
+        return result?.Message?.Content
+            ?? "Unable to generate an answer.";
+    }
+
+    private class OllamaChatResponse
+    {
+        [JsonPropertyName("message")]
+        public OllamaMessage? Message { get; set; }
+    }
+
+    private class OllamaMessage
+    {
+        [JsonPropertyName("content")]
+        public string Content { get; set; } = string.Empty;
+    }
+}

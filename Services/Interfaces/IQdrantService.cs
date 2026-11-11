@@ -1,4 +1,6 @@
-﻿namespace DocumentRAG.Services.Interfaces
+﻿using DocumentRAG.Models;
+
+namespace DocumentRAG.Services.Interfaces
 {
     public interface IQdrantService
     {
@@ -11,5 +13,9 @@
             string fileName,
             List<string> chunks,
             float[][] embeddings);
+
+        Task<List<RetrievedChunk>> SearchSimilarChunksAsync(
+            float[] queryEmbedding,
+            int topK = 3);
     }
 }

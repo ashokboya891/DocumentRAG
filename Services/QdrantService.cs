@@ -1,4 +1,5 @@
 ﻿using System.Net.Http.Json;
+using DocumentRAG.Models;
 using DocumentRAG.Services.Interfaces;
 
 namespace DocumentRAG.Services;
@@ -10,6 +11,40 @@ public class QdrantService : IQdrantService
     public QdrantService(HttpClient httpClient)
     {
         _httpClient = httpClient;
+    }
+
+    public async Task<List<RetrievedChunk>> SearchSimilarChunksAsync(
+    float[] queryEmbedding,
+    int topK = 3)
+    {
+        var request = new
+        {
+            vector = queryEmbedding,
+            limit = topK,
+            with_payload = true,
+            with_vector = false
+        };
+
+        var response = await _httpClient.PostAsJsonAsync(
+            "collections/documents/points/search",
+            request);
+
+        response.EnsureSuccessStatusCode();
+
+        var result = await response.Content.ReadFromJsonAsync<QdrantSearchResponse>();
+
+        if (result?.Result == null)
+            return [];
+
+        return result.Result.Select(point => new RetrievedChunk
+        {
+            DocumentId = Guid.Parse(point.Payload.DocumentId),
+            DocumentHash = point.Payload.DocumentHash,
+            FileName = point.Payload.FileName,
+            ChunkIndex = point.Payload.ChunkIndex,
+            Text = point.Payload.Text,
+            Score = point.Score
+        }).ToList();
     }
 
     public async Task<bool> DocumentExistsAsync(string documentHash)
@@ -85,5 +120,29 @@ public class QdrantService : IQdrantService
     private class ScrollResult
     {
         public List<object>? Points { get; set; }
+    }
+    private class QdrantSearchResponse
+    {
+        public List<QdrantSearchPoint> Result { get; set; } = [];
+    }
+
+    private class QdrantSearchPoint
+    {
+        public float Score { get; set; }
+
+        public QdrantSearchPayload Payload { get; set; } = new();
+    }
+
+    private class QdrantSearchPayload
+    {
+        public string DocumentId { get; set; } = string.Empty;
+
+        public string DocumentHash { get; set; } = string.Empty;
+
+        public string FileName { get; set; } = string.Empty;
+
+        public int ChunkIndex { get; set; }
+
+        public string Text { get; set; } = string.Empty;
     }
 }
