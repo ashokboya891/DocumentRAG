@@ -1,5 +1,4 @@
 ﻿
-using DocumentRAG.Services;
 using DocumentRAG.Services.Interfaces;
 using Microsoft.AspNetCore.Mvc;
 
@@ -13,15 +12,20 @@ namespace DocumentRAG.Controllers
         private readonly ITextChunker _textChunker;
         private readonly IEmbeddingService _embeddingService;
         private readonly IQdrantService _qdrantService;
+        private readonly IDocumentHashService _documentHashService;
 
-        public DocumentsController(IPdfTextExtractor pdfTextExtractor, ITextChunker textChunker, IEmbeddingService embeddingService, IQdrantService qdrantService)
+        public DocumentsController(
+            IPdfTextExtractor pdfTextExtractor,
+            ITextChunker textChunker,
+            IEmbeddingService embeddingService,
+            IQdrantService qdrantService,
+            IDocumentHashService documentHashService)
         {
             _pdfTextExtractor = pdfTextExtractor;
             _textChunker = textChunker;
             _embeddingService = embeddingService;
             _qdrantService = qdrantService;
-
-
+            _documentHashService = documentHashService;
         }
 
         [HttpPost("upload")]
@@ -33,19 +37,39 @@ namespace DocumentRAG.Controllers
 
             if (!Path.GetExtension(file.FileName)
                 .Equals(".pdf", StringComparison.OrdinalIgnoreCase))
-            {
                 return BadRequest("Only PDF files are supported.");
+
+            string documentHash;
+
+            using (var hashStream = file.OpenReadStream())
+            {
+                documentHash = await _documentHashService
+                    .CalculateHashAsync(hashStream);
             }
 
-            using var stream = file.OpenReadStream();
+            // Check whether this exact PDF already exists.
+            var exists = await _qdrantService.DocumentExistsAsync(documentHash);
 
-            var extractedText = _pdfTextExtractor.ExtractText(stream);
+            if (exists)
+            {
+                return Ok(new
+                {
+                    Message = "Document already exists.",
+                    DocumentHash = documentHash,
+                    StoredInQdrant = false
+                });
+            }
+
+            using var pdfStream = file.OpenReadStream();
+
+            var extractedText = _pdfTextExtractor.ExtractText(pdfStream);
+
+            if (string.IsNullOrWhiteSpace(extractedText))
+                return BadRequest("No readable text found.");
 
             var chunks = _textChunker.ChunkText(extractedText);
 
-            var texts = chunks
-                .Select(chunk => chunk.Text)
-                .ToList();
+            var texts = chunks.Select(x => x.Text).ToList();
 
             var embeddings =
                 await _embeddingService.GenerateEmbeddingsAsync(texts);
@@ -54,6 +78,7 @@ namespace DocumentRAG.Controllers
 
             await _qdrantService.StoreChunksAsync(
                 documentId,
+                documentHash,
                 file.FileName,
                 texts,
                 embeddings);
@@ -61,15 +86,10 @@ namespace DocumentRAG.Controllers
             return Ok(new
             {
                 DocumentId = documentId,
+                DocumentHash = documentHash,
                 FileName = file.FileName,
-                TotalWords = extractedText.Split(
-          (char[]?)null,
-          StringSplitOptions.RemoveEmptyEntries).Length,
                 TotalChunks = chunks.Count,
                 TotalEmbeddings = embeddings.Length,
-                EmbeddingDimensions = embeddings
-          .Select(x => x.Length)
-          .ToList(),
                 StoredInQdrant = true
             });
         }

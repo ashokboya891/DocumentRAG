@@ -1,5 +1,4 @@
-﻿
-using System.Net.Http.Json;
+﻿using System.Net.Http.Json;
 using DocumentRAG.Services.Interfaces;
 
 namespace DocumentRAG.Services;
@@ -13,8 +12,40 @@ public class QdrantService : IQdrantService
         _httpClient = httpClient;
     }
 
+    public async Task<bool> DocumentExistsAsync(string documentHash)
+    {
+        var request = new
+        {
+            filter = new
+            {
+                must = new[]
+                {
+                    new
+                    {
+                        key = "documentHash",
+                        match = new { value = documentHash }
+                    }
+                }
+            },
+            limit = 1,
+            with_payload = false,
+            with_vector = false
+        };
+
+        var response = await _httpClient.PostAsJsonAsync(
+            "collections/documents/points/scroll",
+            request);
+
+        response.EnsureSuccessStatusCode();
+
+        var result = await response.Content.ReadFromJsonAsync<ScrollResponse>();
+
+        return result?.Result?.Points?.Count > 0;
+    }
+
     public async Task StoreChunksAsync(
         Guid documentId,
+        string documentHash,
         string fileName,
         List<string> chunks,
         float[][] embeddings)
@@ -30,21 +61,29 @@ public class QdrantService : IQdrantService
             payload = new
             {
                 documentId = documentId.ToString(),
+                documentHash,
                 fileName,
                 chunkIndex = index,
                 text = chunk
             }
         }).ToArray();
 
-        var request = new
-        {
-            points
-        };
+        var request = new { points };
 
         var response = await _httpClient.PutAsJsonAsync(
             "collections/documents/points?wait=true",
             request);
 
         response.EnsureSuccessStatusCode();
+    }
+
+    private class ScrollResponse
+    {
+        public ScrollResult? Result { get; set; }
+    }
+
+    private class ScrollResult
+    {
+        public List<object>? Points { get; set; }
     }
 }
