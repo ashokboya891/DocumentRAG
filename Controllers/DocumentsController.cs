@@ -11,18 +11,22 @@ namespace DocumentRAG.Controllers
     {
         private readonly IPdfTextExtractor _pdfTextExtractor;
         private readonly ITextChunker _textChunker;
+        private readonly IEmbeddingService _embeddingService;
+        private readonly IQdrantService _qdrantService;
 
-
-        public DocumentsController(IPdfTextExtractor pdfTextExtractor, ITextChunker textChunker)
+        public DocumentsController(IPdfTextExtractor pdfTextExtractor, ITextChunker textChunker, IEmbeddingService embeddingService, IQdrantService qdrantService)
         {
             _pdfTextExtractor = pdfTextExtractor;
             _textChunker = textChunker;
+            _embeddingService = embeddingService;
+            _qdrantService = qdrantService;
+
 
         }
 
         [HttpPost("upload")]
         [Consumes("multipart/form-data")]
-        public IActionResult Upload(IFormFile file)
+        public async Task<IActionResult> Upload(IFormFile file)
         {
             if (file == null || file.Length == 0)
                 return BadRequest("Please upload a PDF.");
@@ -39,14 +43,34 @@ namespace DocumentRAG.Controllers
 
             var chunks = _textChunker.ChunkText(extractedText);
 
+            var texts = chunks
+                .Select(chunk => chunk.Text)
+                .ToList();
+
+            var embeddings =
+                await _embeddingService.GenerateEmbeddingsAsync(texts);
+
+            var documentId = Guid.NewGuid();
+
+            await _qdrantService.StoreChunksAsync(
+                documentId,
+                file.FileName,
+                texts,
+                embeddings);
+
             return Ok(new
             {
+                DocumentId = documentId,
                 FileName = file.FileName,
                 TotalWords = extractedText.Split(
-                    (char[]?)null,
-                    StringSplitOptions.RemoveEmptyEntries).Length,
+          (char[]?)null,
+          StringSplitOptions.RemoveEmptyEntries).Length,
                 TotalChunks = chunks.Count,
-                Chunks = chunks
+                TotalEmbeddings = embeddings.Length,
+                EmbeddingDimensions = embeddings
+          .Select(x => x.Length)
+          .ToList(),
+                StoredInQdrant = true
             });
         }
     }

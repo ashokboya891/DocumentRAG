@@ -14,6 +14,21 @@ try
         PdfTextExtractor>();
     builder.Services.AddScoped<ITextChunker, TextChunker>();
 
+    builder.Services.AddHttpClient<IEmbeddingService, OllamaEmbeddingService>(
+    client =>
+    {
+        client.BaseAddress = new Uri("http://localhost:11434/");
+        client.Timeout = TimeSpan.FromMinutes(2);
+    });
+
+    builder.Services.AddHttpClient<IQdrantService, QdrantService>(
+    client =>
+    {
+        client.BaseAddress = new Uri("http://localhost:6333/");
+        client.Timeout = TimeSpan.FromMinutes(2);
+    });
+
+
     builder.Services.AddEndpointsApiExplorer();
     builder.Services.AddSwaggerGen();
 
