@@ -17,5 +17,7 @@ namespace DocumentRAG.Services.Interfaces
         Task<List<RetrievedChunk>> SearchSimilarChunksAsync(
             float[] queryEmbedding,
             int topK = 3);
+        Task DeleteDocumentChunksAsync(Guid documentId);
+        Task<Guid?> GetDocumentIdByFileNameAsync(string fileName);
     }
 }

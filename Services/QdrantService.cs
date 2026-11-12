@@ -13,6 +13,33 @@ public class QdrantService : IQdrantService
         _httpClient = httpClient;
     }
 
+    public async Task DeleteDocumentChunksAsync(Guid documentId)
+    {
+        var request = new
+        {
+            filter = new
+            {
+                must = new[]
+                {
+                new
+                {
+                    key = "documentId",
+                    match = new
+                    {
+                        value = documentId
+                    }
+                }
+            }
+            }
+        };
+
+        var response = await _httpClient.PostAsJsonAsync(
+            "collections/documents/points/delete?wait=true",
+            request);
+
+        response.EnsureSuccessStatusCode();
+    }
+
     public async Task<List<RetrievedChunk>> SearchSimilarChunksAsync(
     float[] queryEmbedding,
     int topK = 3)
@@ -77,6 +104,41 @@ public class QdrantService : IQdrantService
 
         return result?.Result?.Points?.Count > 0;
     }
+    public async Task<Guid?> GetDocumentIdByFileNameAsync(string fileName)
+    {
+        var request = new
+        {
+            filter = new
+            {
+                must = new[]
+                {
+                new
+                {
+                    key = "fileName",
+                    match = new { value = fileName }
+                }
+            }
+            },
+            limit = 1,
+            with_payload = true,
+            with_vector = false
+        };
+
+        var response = await _httpClient.PostAsJsonAsync(
+            "collections/documents/points/scroll",
+            request);
+
+        response.EnsureSuccessStatusCode();
+
+        var result = await response.Content.ReadFromJsonAsync<ScrollResponse>();
+
+        var point = result?.Result?.Points?.FirstOrDefault();
+
+        if (point == null)
+            return null;
+
+        return point.Payload.DocumentId;
+    }
 
     public async Task StoreChunksAsync(
         Guid documentId,
@@ -119,7 +181,17 @@ public class QdrantService : IQdrantService
 
     private class ScrollResult
     {
-        public List<object>? Points { get; set; }
+        public List<ScrollPoint>? Points { get; set; }
+    }
+
+    private class ScrollPoint
+    {
+        public ScrollPayload Payload { get; set; } = new();
+    }
+
+    private class ScrollPayload
+    {
+        public Guid DocumentId { get; set; }
     }
     private class QdrantSearchResponse
     {

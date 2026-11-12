@@ -63,7 +63,7 @@ namespace DocumentRAG.Controllers
             timings["HashCalculation"] =
                 timer.Elapsed.TotalMilliseconds;
 
-            // 2. Check duplicate document
+            // 2. Check whether exact document content already exists
             timer.Restart();
 
             var exists = await _qdrantService
@@ -75,6 +75,7 @@ namespace DocumentRAG.Controllers
             if (exists)
             {
                 totalTimer.Stop();
+
                 timings["Total"] =
                     totalTimer.Elapsed.TotalMilliseconds;
 
@@ -91,13 +92,25 @@ namespace DocumentRAG.Controllers
                 });
             }
 
-            // 3. Extract PDF text
+            // 3. Find previous version using the same filename
+            timer.Restart();
+
+            var existingDocumentId = await _qdrantService
+                .GetDocumentIdByFileNameAsync(file.FileName);
+
+            timings["PreviousVersionLookup"] =
+                timer.Elapsed.TotalMilliseconds;
+
+            // 4. Extract PDF text
             timer.Restart();
 
             using var pdfStream = file.OpenReadStream();
 
             var extractedText =
                 _pdfTextExtractor.ExtractText(pdfStream);
+            _logger.LogInformation(
+                "Extracted PDF text: {ExtractedText}",
+              extractedText);
 
             timings["PdfTextExtraction"] =
                 timer.Elapsed.TotalMilliseconds;
@@ -105,7 +118,7 @@ namespace DocumentRAG.Controllers
             if (string.IsNullOrWhiteSpace(extractedText))
                 return BadRequest("No readable text found.");
 
-            // 4. Split text into chunks
+            // 5. Split text into chunks
             timer.Restart();
 
             var chunks = _textChunker.ChunkText(extractedText);
@@ -115,7 +128,7 @@ namespace DocumentRAG.Controllers
             timings["TextChunking"] =
                 timer.Elapsed.TotalMilliseconds;
 
-            // 5. Generate embeddings
+            // 6. Generate embeddings
             timer.Restart();
 
             var embeddings =
@@ -124,7 +137,7 @@ namespace DocumentRAG.Controllers
             timings["EmbeddingGeneration"] =
                 timer.Elapsed.TotalMilliseconds;
 
-            // 6. Store vectors and payload in Qdrant
+            // 7. Store new version in Qdrant
             timer.Restart();
 
             var documentId = Guid.NewGuid();
@@ -138,6 +151,18 @@ namespace DocumentRAG.Controllers
 
             timings["QdrantStorage"] =
                 timer.Elapsed.TotalMilliseconds;
+
+            // 8. Delete previous version after new version is stored
+            if (existingDocumentId.HasValue)
+            {
+                timer.Restart();
+
+                await _qdrantService.DeleteDocumentChunksAsync(
+                    existingDocumentId.Value);
+
+                timings["PreviousVersionDeletion"] =
+                    timer.Elapsed.TotalMilliseconds;
+            }
 
             totalTimer.Stop();
 
@@ -155,6 +180,7 @@ namespace DocumentRAG.Controllers
                 FileName = file.FileName,
                 TotalChunks = chunks.Count,
                 TotalEmbeddings = embeddings.Length,
+                PreviousVersionReplaced = existingDocumentId.HasValue,
                 StoredInQdrant = true,
                 Timings = timings
             });
