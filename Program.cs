@@ -9,6 +9,8 @@ try
 
     builder.Services.AddControllers();
 
+    builder.Services.AddScoped<IOcrService, TesseractOcrService>();
+
     builder.Services.AddScoped<IDocumentHashService, DocumentHashService>();
     builder.Services.AddScoped<
         IPdfTextExtractor,
