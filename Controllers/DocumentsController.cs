@@ -1,4 +1,5 @@
 ﻿
+using System.Diagnostics;
 using DocumentRAG.Models;
 using DocumentRAG.Services.Interfaces;
 using Microsoft.AspNetCore.Mvc;
@@ -15,6 +16,7 @@ namespace DocumentRAG.Controllers
         private readonly IQdrantService _qdrantService;
         private readonly IDocumentHashService _documentHashService;
         private readonly IChatCompletionService _chatCompletionService;
+        private readonly ILogger<DocumentsController> _logger;
 
         public DocumentsController(
             IPdfTextExtractor pdfTextExtractor,
@@ -22,7 +24,8 @@ namespace DocumentRAG.Controllers
             IEmbeddingService embeddingService,
             IQdrantService qdrantService,
             IDocumentHashService documentHashService,
-            IChatCompletionService chatCompletionService)
+            IChatCompletionService chatCompletionService,
+            ILogger<DocumentsController> logger)
         {
             _pdfTextExtractor = pdfTextExtractor;
             _textChunker = textChunker;
@@ -30,12 +33,17 @@ namespace DocumentRAG.Controllers
             _qdrantService = qdrantService;
             _documentHashService = documentHashService;
             _chatCompletionService = chatCompletionService;
+            _logger = logger;
         }
 
         [HttpPost("upload")]
         [Consumes("multipart/form-data")]
         public async Task<IActionResult> Upload(IFormFile file)
         {
+            var totalTimer = Stopwatch.StartNew();
+            var timings = new Dictionary<string, double>();
+            var timer = Stopwatch.StartNew();
+
             if (file == null || file.Length == 0)
                 return BadRequest("Please upload a PDF.");
 
@@ -43,6 +51,7 @@ namespace DocumentRAG.Controllers
                 .Equals(".pdf", StringComparison.OrdinalIgnoreCase))
                 return BadRequest("Only PDF files are supported.");
 
+            // 1. Calculate document hash
             string documentHash;
 
             using (var hashStream = file.OpenReadStream())
@@ -51,32 +60,72 @@ namespace DocumentRAG.Controllers
                     .CalculateHashAsync(hashStream);
             }
 
-            // Check whether this exact PDF already exists.
-            var exists = await _qdrantService.DocumentExistsAsync(documentHash);
+            timings["HashCalculation"] =
+                timer.Elapsed.TotalMilliseconds;
+
+            // 2. Check duplicate document
+            timer.Restart();
+
+            var exists = await _qdrantService
+                .DocumentExistsAsync(documentHash);
+
+            timings["DuplicateCheck"] =
+                timer.Elapsed.TotalMilliseconds;
 
             if (exists)
             {
+                totalTimer.Stop();
+                timings["Total"] =
+                    totalTimer.Elapsed.TotalMilliseconds;
+
+                _logger.LogInformation(
+                    "Duplicate document upload timings: {@Timings}",
+                    timings);
+
                 return Ok(new
                 {
                     Message = "Document already exists.",
                     DocumentHash = documentHash,
-                    StoredInQdrant = false
+                    StoredInQdrant = false,
+                    Timings = timings
                 });
             }
 
+            // 3. Extract PDF text
+            timer.Restart();
+
             using var pdfStream = file.OpenReadStream();
 
-            var extractedText = _pdfTextExtractor.ExtractText(pdfStream);
+            var extractedText =
+                _pdfTextExtractor.ExtractText(pdfStream);
+
+            timings["PdfTextExtraction"] =
+                timer.Elapsed.TotalMilliseconds;
 
             if (string.IsNullOrWhiteSpace(extractedText))
                 return BadRequest("No readable text found.");
+
+            // 4. Split text into chunks
+            timer.Restart();
 
             var chunks = _textChunker.ChunkText(extractedText);
 
             var texts = chunks.Select(x => x.Text).ToList();
 
+            timings["TextChunking"] =
+                timer.Elapsed.TotalMilliseconds;
+
+            // 5. Generate embeddings
+            timer.Restart();
+
             var embeddings =
                 await _embeddingService.GenerateEmbeddingsAsync(texts);
+
+            timings["EmbeddingGeneration"] =
+                timer.Elapsed.TotalMilliseconds;
+
+            // 6. Store vectors and payload in Qdrant
+            timer.Restart();
 
             var documentId = Guid.NewGuid();
 
@@ -87,6 +136,18 @@ namespace DocumentRAG.Controllers
                 texts,
                 embeddings);
 
+            timings["QdrantStorage"] =
+                timer.Elapsed.TotalMilliseconds;
+
+            totalTimer.Stop();
+
+            timings["Total"] =
+                totalTimer.Elapsed.TotalMilliseconds;
+
+            _logger.LogInformation(
+                "Document upload timings: {@Timings}",
+                timings);
+
             return Ok(new
             {
                 DocumentId = documentId,
@@ -94,43 +155,97 @@ namespace DocumentRAG.Controllers
                 FileName = file.FileName,
                 TotalChunks = chunks.Count,
                 TotalEmbeddings = embeddings.Length,
-                StoredInQdrant = true
+                StoredInQdrant = true,
+                Timings = timings
             });
         }
 
         [HttpPost("search")]
-        public async Task<IActionResult> Search([FromBody] SearchRequest request)
+        public async Task<IActionResult> Search(
+            [FromBody] SearchRequest request)
         {
+            var totalTimer = Stopwatch.StartNew();
+            var timings = new Dictionary<string, double>();
+            var timer = Stopwatch.StartNew();
+
             if (string.IsNullOrWhiteSpace(request.Question))
                 return BadRequest("Please provide a question.");
 
             // 1. Generate embedding for the question
-            var embeddings = await _embeddingService.GenerateEmbeddingsAsync(
-                new List<string> { request.Question });
+            var embeddings =
+                await _embeddingService.GenerateEmbeddingsAsync(
+                    new List<string> { request.Question });
 
             var queryEmbedding = embeddings[0];
 
-            // 2. Retrieve relevant chunks from Qdrant
-            var relevantChunks = await _qdrantService.SearchSimilarChunksAsync(
-                queryEmbedding,
-                topK: 3);
+            timings["QuestionEmbedding"] =
+                timer.Elapsed.TotalMilliseconds;
 
+            // 2. Retrieve relevant chunks from Qdrant
+            timer.Restart();
+
+            var relevantChunks =
+                await _qdrantService.SearchSimilarChunksAsync(
+                    queryEmbedding,
+                    topK: 3);
+
+            timings["QdrantSearch"] =
+                timer.Elapsed.TotalMilliseconds;
+
+            // 3. Apply similarity threshold
+            timer.Restart();
+
+            const float minimumScore = 0.50f;
+
+            relevantChunks = relevantChunks
+                .Where(chunk => chunk.Score >= minimumScore)
+                .ToList();
+
+            timings["SimilarityFiltering"] =
+                timer.Elapsed.TotalMilliseconds;
+
+            // 4. Return fallback if no relevant chunks are found
             if (relevantChunks.Count == 0)
             {
+                totalTimer.Stop();
+
+                timings["Total"] =
+                    totalTimer.Elapsed.TotalMilliseconds;
+
+                _logger.LogInformation(
+                    "Search timings (no relevant chunks): {@Timings}",
+                    timings);
+
                 return Ok(new
                 {
                     Question = request.Question,
                     Answer = "I could not find relevant information in the uploaded documents.",
-                    Sources = new List<object>()
+                    Sources = new List<object>(),
+                    Timings = timings
                 });
             }
 
-            // 3. Generate answer using retrieved context
-            var answer = await _chatCompletionService.GenerateAnswerAsync(
-                request.Question,
-                relevantChunks);
+            // 5. Generate answer using retrieved context
+            timer.Restart();
 
-            // 4. Return answer and source information
+            var answer =
+                await _chatCompletionService.GenerateAnswerAsync(
+                    request.Question,
+                    relevantChunks);
+
+            timings["LlmGeneration"] =
+                timer.Elapsed.TotalMilliseconds;
+
+            // 6. Return answer and source information
+            totalTimer.Stop();
+
+            timings["Total"] =
+                totalTimer.Elapsed.TotalMilliseconds;
+
+            _logger.LogInformation(
+                "Search timings: {@Timings}",
+                timings);
+
             return Ok(new
             {
                 Question = request.Question,
@@ -140,7 +255,8 @@ namespace DocumentRAG.Controllers
                     chunk.FileName,
                     chunk.ChunkIndex,
                     chunk.Score
-                })
+                }),
+                Timings = timings
             });
         }
     }
