@@ -2,6 +2,6 @@
 {
     public interface IPdfTextExtractor
     {
-        string ExtractText(Stream pdfStream);
+        Task<string> ExtractTextAsync(Stream pdfStream);
     }
 }

@@ -1,216 +1,616 @@
-﻿# Document RAG – .NET, Ollama & Qdrant
+# DocumentRAG
+
+This repository contains a .NET 9 ASP.NET Core Web API that demonstrates a local document RAG pipeline built around PDF extraction, OCR, text chunking, Ollama embeddings, Qdrant vector search, and chat-based answer generation.
+
+The documentation below is based on the current source code in this repository and calls out the actual implementation details, configuration, and caveats that are present in the app today.
 
 ## 1. Project Overview
 
-This project is a **Retrieval-Augmented Generation (RAG)** application built using ASP.NET Core, Ollama, and Qdrant.
+DocumentRAG accepts uploaded PDF and image documents, extracts text, splits text into chunks, generates embeddings with Ollama, stores vectors in Qdrant, and answers questions based on the most relevant chunks.
 
-It allows users to upload PDF documents, extract and process their content, store vector embeddings in Qdrant, and ask questions about the uploaded documents.
+The implementation currently covers:
 
-The application retrieves relevant document content and passes it to a local LLM to generate context-aware answers.
+- PDF upload validation
+- PDF text extraction with PdfPig
+- OCR fallback for scanned PDFs via PDFtoImage + Tesseract
+- OCR for JPG, JPEG, and PNG files
+- fixed-size chunking with overlap
+- SHA-256 document hashing
+- duplicate detection by document hash
+- same-file-name version replacement
+- semantic search in Qdrant
+- grounded answer generation with Ollama chat
 
-### Objectives
+## 2. Project Objectives
 
-- Learn and implement the complete RAG workflow.
-- Integrate local LLMs using Ollama.
-- Generate text embeddings and perform semantic search.
-- Store and retrieve document vectors using Qdrant.
-- Reduce hallucinations by grounding answers in uploaded documents.
-- Build practical Generative AI experience using .NET.
+The repository is structured around these objectives:
 
----
+1. Build a working local RAG flow in .NET.
+2. Use Ollama for both embeddings and chat completion.
+3. Persist and search document chunks in Qdrant.
+4. Ground answers in uploaded context rather than free-form generation.
+5. Detect duplicate uploads and replace older same-name versions.
+6. Expose a simple API for document ingestion and retrieval.
 
-## 2. Technology Stack
+## 3. Technology Stack and Responsibilities
 
-| Component | Technology |
-|---|---|
-| Backend | ASP.NET Core Web API (.NET 9) |
-| Programming Language | C# |
-| PDF Extraction | PdfPig |
-| LLM Runtime | Ollama |
-| Answer Generation Model | Llama 3.2 1B |
-| Embedding Model | all-minilm |
-| Vector Database | Qdrant |
-| Embedding Dimensions | 384 |
-| API Testing | Swagger |
-| Containerization | Docker |
+| Component | Technology | Responsibility |
+|---|---|---|
+| API host | ASP.NET Core Web API | Hosts endpoints and HTTP processing |
+| Runtime | .NET 9 | Target framework |
+| PDF extraction | PdfPig | Reads selectable text from PDF pages |
+| OCR | Tesseract OCR | Extracts text from scanned PDFs and images |
+| PDF-to-image conversion | PDFtoImage | Converts PDF pages to PNG for OCR |
+| Chunking | Custom C# service | Splits extracted text into smaller segments |
+| Embeddings | Ollama all-minilm | Converts text to vectors |
+| Chat model | Ollama llama3.2:1b | Generates answers from context |
+| Vector database | Qdrant | Stores chunk metadata and performs search |
+| API docs | Swagger / Swashbuckle | OpenAPI UI in development |
+| Hashing | SHA-256 | Detects duplicate documents |
 
----
+## 4. Prerequisites
 
-## 3. Architecture – Complete RAG Workflow
+The application expects the following local services to be running:
+
+- .NET 9 SDK
+- Ollama on http://localhost:11434/
+- Qdrant on http://localhost:6333/
+- Tesseract installed at C:\Program Files\Tesseract-OCR\tesseract.exe
+- Docker Desktop for optional Qdrant container setup
+
+## 5. Development Environment Setup
+
+1. Install .NET 9 SDK.
+2. Install Ollama.
+3. Pull the required models.
+4. Run Qdrant locally.
+5. Install Tesseract on Windows.
+6. Restore NuGet packages and run the app.
+
+## 6. Installation Commands
+
+```bash
+dotnet restore
+dotnet build
+dotnet run
+```
+
+## 7. Ollama Model Installation and Configuration
+
+The application uses these exact model names:
+
+- Embedding model: all-minilm
+- Chat model: llama3.2:1b
+
+These names are hard-coded in the service classes and are not loaded from configuration.
+
+Typical installation commands:
+
+```bash
+ollama pull all-minilm
+ollama pull llama3.2:1b
+ollama list
+```
+
+## 8. Qdrant Docker Setup
+
+The code expects a Qdrant instance at http://localhost:6333/.
+
+A common local setup is:
+
+```bash
+docker run -d --name qdrant -p 6333:6333 qdrant/qdrant
+```
+
+The application calls routes such as:
+
+- collections/documents/points?wait=true
+- collections/documents/points/search
+- collections/documents/points/scroll
+- collections/documents/points/delete?wait=true
+
+## 9. Tesseract OCR Installation on Windows
+
+The OCR service assumes Tesseract is available at:
+
+```text
+C:\Program Files\Tesseract-OCR\tesseract.exe
+```
+
+The service invokes OCR using a command equivalent to:
+
+```text
+tesseract "<imagePath>" stdout -l eng
+```
+
+## 10. NuGet Packages and Their Purpose
+
+The current project file contains:
+
+```xml
+<ItemGroup>
+  <PackageReference Include="PdfPig" Version="0.1.16" />
+  <PackageReference Include="PDFtoImage" Version="5.4.0" />
+  <PackageReference Include="Swashbuckle.AspNetCore" Version="10.3.1" />
+</ItemGroup>
+```
+
+Purpose:
+
+- PdfPig: PDF text extraction
+- PDFtoImage: page rendering for OCR
+- Swashbuckle.AspNetCore: Swagger and OpenAPI support
+
+## 11. Complete Project Folder Structure
+
+```text
+DocumentRAG/
+├── Controllers/
+│   ├── DocumentsController.cs
+│   └── WeatherForecastController.cs
+├── Models/
+│   ├── DocumentChunk.cs
+│   ├── RetrievedChunk.cs
+│   └── SearchRequest.cs
+├── Properties/
+│   └── launchSettings.json
+├── Services/
+│   ├── DocumentHashService .cs
+│   ├── OllamaChatService.cs
+│   ├── OllamaEmbeddingService.cs
+│   ├── PdfTextExtractor.cs
+│   ├── QdrantService.cs
+│   ├── TesseractOcrService.cs
+│   ├── TextChunker.cs
+│   └── Interfaces/
+│       ├── IChatCompletionService.cs
+│       ├── IDocumentHashService.cs
+│       ├── IEmbeddingService.cs
+│       ├── IOcrService.cs
+│       ├── IPdfTextExtractor.cs
+│       ├── IQdrantService.cs
+│       └── ITextChunker.cs
+├── appsettings.json
+├── appsettings.Development.json
+├── DocumentRAG.csproj
+├── DocumentRAG.http
+├── DocumentRAG.sln
+├── Program.cs
+├── README.md
+├── WeatherForecast.cs
+├── bin/
+├── obj/
+└── .vs/
+```
+
+## 12. Application Architecture
+
+```mermaid
+flowchart LR
+    Client["Client or Swagger UI"] --> Controller["DocumentsController"]
+
+    Controller --> Hash["DocumentHashService\nCalculateHashAsync"]
+    Controller --> Pdf["PdfTextExtractor\nExtractTextAsync"]
+    Controller --> OCR["TesseractOcrService\nExtractTextFromPdfAsync / ExtractTextFromImageAsync"]
+    Controller --> Chunker["TextChunker\nChunkText"]
+    Controller --> Emb["OllamaEmbeddingService\nGenerateEmbeddingsAsync"]
+    Controller --> Qdrant["QdrantService\nStoreChunksAsync / SearchSimilarChunksAsync"]
+    Controller --> Chat["OllamaChatService\nGenerateAnswerAsync"]
+
+    Pdf --> PdfPig["PdfPig"]
+    OCR --> PDFtoImage["PDFtoImage\nConversion.ToImages"]
+    OCR --> Tesseract["Tesseract CLI\nC:/Program Files/Tesseract-OCR/tesseract.exe"]
+    Emb --> OllamaEmbed["Ollama /api/embed\nModel: all-minilm"]
+    Chat --> OllamaChat["Ollama /api/chat\nModel: llama3.2:1b"]
+    Qdrant --> QdrantDB["Qdrant\nCollection: documents"]
+```
+
+## 13. Dependency Injection and Service Responsibilities
+
+The composition root is in Program.cs. The app registers each service as scoped and configures HttpClient endpoints for Ollama and Qdrant.
+
+```csharp
+builder.Services.AddScoped<IOcrService, TesseractOcrService>();
+builder.Services.AddScoped<IDocumentHashService, DocumentHashService>();
+builder.Services.AddScoped<IPdfTextExtractor, PdfTextExtractor>();
+builder.Services.AddScoped<ITextChunker, TextChunker>();
+
+builder.Services.AddHttpClient<IEmbeddingService, OllamaEmbeddingService>(client =>
+{
+    client.BaseAddress = new Uri("http://localhost:11434/");
+    client.Timeout = TimeSpan.FromMinutes(2);
+});
+
+builder.Services.AddHttpClient<IQdrantService, QdrantService>(client =>
+{
+    client.BaseAddress = new Uri("http://localhost:6333/");
+    client.Timeout = TimeSpan.FromMinutes(2);
+});
+
+builder.Services.AddHttpClient<IChatCompletionService, OllamaChatService>(client =>
+{
+    client.BaseAddress = new Uri("http://localhost:11434/");
+    client.Timeout = TimeSpan.FromMinutes(5);
+});
+```
+
+Service responsibilities:
+
+- DocumentsController: HTTP orchestration
+- DocumentHashService: SHA-256 content hash
+- PdfTextExtractor: PDF page text extraction
+- TesseractOcrService: scanned PDF and image OCR
+- TextChunker: chunk splitting with overlap
+- OllamaEmbeddingService: text-to-vector conversion
+- QdrantService: store and search vectors with metadata
+- OllamaChatService: prompt assembly and chat generation
+
+## 14. Document Upload API
+
+### Endpoint
+
+```http
+POST /Documents/upload
+Content-Type: multipart/form-data
+```
+
+### Accepted file types
+
+- .pdf
+- .jpg
+- .jpeg
+- .png
+
+### Controller signature
+
+```csharp
+public async Task<IActionResult> Upload(IFormFile file)
+```
+
+### Upload flow
+
+1. Validate that a file is supplied and non-empty.
+2. Validate the file extension.
+3. Compute a SHA-256 document hash.
+4. Check whether the hash already exists in Qdrant.
+5. Look up an existing document by file name for version replacement.
+6. Extract readable text from the uploaded file.
+7. If PDF text is empty, perform OCR fallback.
+8. Split the text into chunks.
+9. Generate embeddings for every chunk.
+10. Store chunks and metadata in Qdrant.
+11. Remove prior same-name version after storage succeeds.
+12. Return timing details and metadata.
+
+### Successful response example
+
+```json
+{
+  "DocumentId": "6d1d2b71-9952-482e-9d95-4d8e5d7bcf0a",
+  "DocumentHash": "ABCD1234...",
+  "FileName": "sample.pdf",
+  "TotalChunks": 12,
+  "TotalEmbeddings": 12,
+  "PreviousVersionReplaced": true,
+  "StoredInQdrant": true,
+  "Timings": {
+    "HashCalculation": 2.34,
+    "DuplicateCheck": 12.67,
+    "PreviousVersionLookup": 14.12,
+    "PdfTextExtraction": 144.5,
+    "TextChunking": 1.23,
+    "EmbeddingGeneration": 230.55,
+    "QdrantStorage": 73.18,
+    "PreviousVersionDeletion": 18.44,
+    "Total": 511.63
+  }
+}
+```
+
+### Duplicate upload response example
+
+```json
+{
+  "Message": "Document already exists.",
+  "DocumentHash": "ABCD1234...",
+  "StoredInQdrant": false,
+  "Timings": {
+    "HashCalculation": 1.1,
+    "DuplicateCheck": 12.1,
+    "Total": 13.3
+  }
+}
+```
+
+### Error responses
+
+The upload endpoint returns BadRequest for:
+
+- missing or empty file
+- unsupported extension
+- no readable text found after extraction and OCR
+
+## 15. PDF Text Extraction Using PdfPig
+
+The actual extractor is PdfTextExtractor.
+
+```csharp
+public async Task<string> ExtractTextAsync(Stream pdfStream)
+{
+    using var document = PdfDocument.Open(pdfStream);
+
+    var extractedText = new StringBuilder();
+
+    foreach (var page in document.GetPages())
+    {
+        extractedText.AppendLine(page.Text);
+    }
+
+    return await Task.FromResult(string.Empty);
+}
+```
+
+Important caveat: the code accumulates page text but then returns an empty string. This is a real production issue in the current app. The upload controller detects empty text and falls back to OCR on the same PDF.
+
+## 16. Scanned PDF Processing Using PDFtoImage and Tesseract
+
+When PDF text extraction yields empty text, the controller calls:
+
+```csharp
+extractedText = await _ocrService.ExtractTextFromPdfAsync(ocrStream);
+```
+
+The OCR logic does the following:
+
+1. Copies the incoming PDF stream to memory.
+2. Calls PDFtoImage Conversion.ToImages(memoryStream).
+3. For each page bitmap:
+   - saves a temporary PNG file
+   - runs Tesseract OCR on the PNG
+   - prefixes the result with Page N
+4. Joins all page outputs into a single text string.
 
 ```mermaid
 flowchart TD
-    A[User uploads PDF] --> B[ASP.NET Core API]
-    B --> C[PDF Text Extraction]
-    C --> D[Text Chunking]
-    D --> E[Generate Embeddings]
-    E --> F[Ollama - all-minilm]
-    F --> G[Store Vectors and Payload]
-    G --> H[(Qdrant Vector Database)]
-
-    I[User asks a question] --> J[ASP.NET Core API]
-    J --> K[Generate Question Embedding]
-    K --> F
-    K --> L[Semantic Similarity Search]
-    H --> L
-    L --> M[Retrieve Top Relevant Chunks]
-    M --> N[Construct Prompt with Context]
-    N --> O[Ollama - Llama 3.2 1B]
-    O --> P[Generate Grounded Answer]
-    P --> Q[Return Answer and Sources]
+    A["POST /Documents/upload"] --> B["DocumentsController.Upload"]
+    B --> C["File extension == .pdf?"]
+    C -->|Yes| D["_pdfTextExtractor.ExtractTextAsync(pdfStream)"]
+    D --> E["PdfPig reads page.Text"]
+    E --> F{"Extracted text empty?"}
+    F -->|Yes| G["_ocrService.ExtractTextFromPdfAsync(stream)"]
+    G --> H["PDFtoImage Conversion.ToImages"]
+    H --> I["Temporary PNG per page"]
+    I --> J["Tesseract OCR on each image"]
+    J --> K["Combine page text into one document string"]
+    F -->|No| L["Use extracted text directly"]
 ```
 
----
+## 17. Image OCR Processing
 
-## 4. Implementation Completed
+For JPG, JPEG, and PNG uploads, the controller writes the file to a temporary path and then calls the OCR service on the saved image.
 
-### 4.1 PDF Upload and Text Extraction
+```csharp
+var tempPath = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid()}{extension}");
 
-- Implemented PDF upload API.
-- Integrated PdfPig for extracting text from PDF documents.
-- Extracted text from all available PDF pages.
-- Added validation for empty files and PDF extensions.
-- Added validation for PDFs containing no extractable text.
+await using (var imageStream = System.IO.File.Create(tempPath))
+{
+    await file.CopyToAsync(imageStream);
+}
 
-### 4.2 Text Chunking
+var extractedText = await _ocrService.ExtractTextFromImageAsync(tempPath);
+```
 
-Implemented a custom text chunking service.
+The OCR service executes Tesseract with:
 
-**Current configuration:**
+```text
+C:\Program Files\Tesseract-OCR\tesseract.exe "<imagePath>" stdout -l eng
+```
 
-| Setting | Value |
-|---|---:|
-| Chunk Size | 200 words |
-| Overlap | 40 words |
-| Chunk Stride | 160 words |
+It captures stdout and stderr, waits for exit, and throws if the OCR process fails.
 
-**Why chunking?**
+## 18. Mixed PDF Page-Level Processing
 
-Large documents are divided into smaller pieces so that relevant information can be retrieved without passing the entire document to the LLM.
+The OCR implementation adds page headers while processing PDF pages:
 
-**Why overlap?**
+```text
+Page 1
+OCR output for page 1
 
-Overlap preserves contextual continuity between adjacent chunks and reduces the chance of losing information at chunk boundaries.
+Page 2
+OCR output for page 2
+```
 
-### 4.3 Document Hashing and Duplicate Detection
+This supports scanned or partially scanned PDFs by keeping page-level separation in the final flattened string.
 
-Implemented SHA-256 document hashing.
+## 19. Text Chunking
 
-Workflow:
+The chunking service is TextChunker.
 
-1. Calculate the SHA-256 hash of the uploaded PDF.
-2. Check whether the hash already exists in Qdrant.
-3. If it exists, return a duplicate document response.
-4. Otherwise, continue with extraction, chunking, embedding generation, and storage.
+```csharp
+private const int ChunkSize = 200;
+private const int OverlapSize = 40;
+```
 
-This prevents identical PDF files from being stored multiple times.
+The loop advances by 160 words each time because the stride is calculated as 200 - 40.
 
-### 4.4 Embedding Generation
+```csharp
+var words = text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
 
-Integrated Ollama's embedding API.
+int startIndex = 0;
+int chunkIndex = 0;
 
-- Model: `all-minilm`
-- Embedding dimensions: `384`
-- API: `/api/embed`
+while (startIndex < words.Length)
+{
+    var currentWords = words
+        .Skip(startIndex)
+        .Take(ChunkSize)
+        .ToArray();
 
-Each document chunk is converted into a numerical vector representation.
+    chunks.Add(new DocumentChunk
+    {
+        ChunkIndex = chunkIndex,
+        Text = string.Join(" ", currentWords),
+        WordCount = currentWords.Length
+    });
 
-The same embedding model is used to convert user questions into vectors during retrieval.
+    chunkIndex++;
 
-### 4.5 Vector Storage Using Qdrant
+    if (startIndex + currentWords.Length >= words.Length)
+        break;
 
-Created a Qdrant collection:
+    startIndex += ChunkSize - OverlapSize;
+}
+```
 
-- Collection: `documents`
-- Vector size: `384`
-- Distance metric: Cosine Similarity
+This means the app uses chunk size 200 and overlap 40 with a stride of 160.
 
-Each point stores:
+## 20. Embedding Generation Using Ollama
 
-- Document ID
-- Document hash
-- File name
-- Chunk index
-- Chunk text
-- Vector embedding
+The embedding service posts to the Ollama embedding API.
 
-Implemented:
-- Document duplicate checking.
-- Chunk storage.
-- Semantic similarity search.
-- Retrieval of payload metadata.
+```http
+POST http://localhost:11434/api/embed
+```
 
-### 4.6 Semantic Search
+Request body:
 
-Implemented question embedding generation and similarity search.
+```json
+{
+  "model": "all-minilm",
+  "input": [
+    "chunk text 1",
+    "chunk text 2",
+    "chunk text 3"
+  ]
+}
+```
 
-Workflow:
+The response is parsed into an object containing an embeddings array. The service returns `float[][]` to the controller.
 
-1. Accept a user question.
-2. Generate its embedding using `all-minilm`.
-3. Search Qdrant for similar vectors.
-4. Retrieve the top 3 relevant chunks.
-5. Return the retrieved content and similarity scores.
+## 21. Qdrant Collection and Vector Storage
 
-### 4.7 LLM Integration and Answer Generation
+The Qdrant service stores points in the documents collection.
 
-Integrated Ollama Chat API.
+Each vector point includes:
 
-- Model: `llama3.2:1b`
-- API: `/api/chat`
+- id: Guid
+- vector: embedding array
+- payload.documentId
+- payload.documentHash
+- payload.fileName
+- payload.chunkIndex
+- payload.text
 
-The retrieved chunks are combined into a prompt and sent to the LLM.
+The upsert request is sent to:
 
-Prompt instructions include:
+```http
+PUT http://localhost:6333/collections/documents/points?wait=true
+```
 
-- Answer using only the provided context.
-- Do not invent information.
-- If information is unavailable, explicitly say so.
-- Generate clear and concise answers.
+Example request body:
 
-### 4.8 Source Attribution
+```json
+{
+  "points": [
+    {
+      "id": "2faaf336-8d21-4c1e-9212-c76c79d158e0",
+      "vector": [0.1, 0.2, 0.3],
+      "payload": {
+        "documentId": "7ae5dc10-f0d0-4a6d-b3d1-6dbd2d7d5e90",
+        "documentHash": "ABC123",
+        "fileName": "sample.pdf",
+        "chunkIndex": 0,
+        "text": "sample text"
+      }
+    }
+  ]
+}
+```
 
-The search API returns source information along with the generated answer.
+## 22. SHA-256 Duplicate Detection
 
-Currently returned source details:
+The hashing service is DocumentHashService.
 
-- File name
-- Chunk index
-- Similarity score
+```csharp
+using var sha256 = SHA256.Create();
+var hashBytes = await sha256.ComputeHashAsync(fileStream);
+return Convert.ToHexString(hashBytes);
+```
 
-This helps identify which uploaded document chunks were used to generate the response.
+The upload flow then calls QdrantService.DocumentExistsAsync(documentHash), which uses a scroll request filtered by documentHash.
 
----
+```json
+{
+  "filter": {
+    "must": [
+      {
+        "key": "documentHash",
+        "match": {
+          "value": "..."
+        }
+      }
+    ]
+  },
+  "limit": 1,
+  "with_payload": false,
+  "with_vector": false
+}
+```
 
-## 5. API Endpoints Implemented
+If the document already exists, the app returns a duplicate response and does not re-store the content.
 
-Base route: `/Documents`
+## 23. Document Version Management
 
-| Method | Endpoint | Purpose |
-|---|---|---|
-| POST | `/Documents/upload` | Upload and process a PDF document |
-| POST | `/Documents/search` | Ask a question and receive a RAG-generated answer |
+Before storing a new document, the controller finds a prior version of the same file name.
 
-### Upload API
+```csharp
+var existingDocumentId = await _qdrantService.GetDocumentIdByFileNameAsync(file.FileName);
+```
 
-**Endpoint:** `POST /Documents/upload`
+If a previous version exists, it deletes the old document chunks only after the new version is successfully stored.
 
-**Input:** PDF file using multipart/form-data.
+```csharp
+await _qdrantService.DeleteDocumentChunksAsync(existingDocumentId.Value);
+```
 
-**Processing:**
-- Validate PDF.
-- Calculate document hash.
-- Check for duplicates.
-- Extract PDF text.
-- Split text into chunks.
-- Generate embeddings.
-- Store vectors and metadata in Qdrant.
+This gives the app a simple replacement policy:
 
-### Search API
+- same content and same hash => duplicate response
+- same file name and changed content => replace previous version
+- different file name and different content => new document record
 
-**Endpoint:** `POST /Documents/search`
+```mermaid
+flowchart TD
+    A["Upload file"] --> B["Calculate SHA-256"]
+    B --> C["Check Qdrant by documentHash"]
+    C --> D{"Hash exists?"}
+    D -->|Yes| E["Return duplicate response"]
+    D -->|No| F["Find prior same file name"]
+    F --> G["Store new chunks and metadata"]
+    G --> H{"Previous version exists?"}
+    H -->|Yes| I["Delete previous document chunks"]
+    H -->|No| J["Complete upload"]
+```
 
-**Request:**
+## 24. RAG Search API
+
+### Endpoint
+
+```http
+POST /Documents/search
+Content-Type: application/json
+```
+
+### Request model
+
+```csharp
+public class SearchRequest
+{
+    public string Question { get; set; } = string.Empty;
+}
+```
+
+### Request example
 
 ```json
 {
@@ -218,250 +618,387 @@ Base route: `/Documents`
 }
 ```
 
-**Successful response example:**
+### Response example when relevant chunks are found
 
 ```json
 {
-  "question": "How should an employee report sick leave?",
-  "answer": "For reporting sick leave, an employee should notify their manager as soon as practical, preferably before the normal start time. They should also share an estimated duration of absence and provide updates if the expected return date changes.",
-  "sources": [
+  "Question": "How should an employee report sick leave?",
+  "Answer": "The employee should notify the manager promptly and provide updates as needed.",
+  "Sources": [
     {
       "fileName": "Sample_Employee_Leave_Attendance_Policy.pdf",
       "chunkIndex": 1,
-      "score": 0.62503207
+      "score": 0.6421
     }
-  ]
+  ],
+  "Timings": {
+    "QuestionEmbedding": 18.2,
+    "QdrantSearch": 23.1,
+    "SimilarityFiltering": 0.4,
+    "LlmGeneration": 950.5,
+    "Total": 995.7
+  }
 }
 ```
 
-*Example answer shortened for documentation.*
-
----
-
-## 6. Testing and Validation
-
-Used `Sample_Employee_Leave_Attendance_Policy.pdf` to validate the complete RAG workflow.
-
-### Test Case 1 – Relevant Question
-
-**Question:**
-
-How should an employee report sick leave?
-
-**Observed result:**
-
-The application retrieved the relevant sick leave policy chunk and generated an answer containing the notification requirements and expected absence updates.
-
-**Status:** Passed.
-
-### Test Case 2 – Information Not Available
-
-**Question:**
-
-What is the company's maternity leave entitlement?
-
-**Observed result:**
+### Response example when no relevant chunks are found
 
 ```json
 {
-  "question": "What is the company's maternity leave entitlement?",
-  "answer": "I could not find this information in the uploaded documents.",
-  "sources": [
-    {
-      "fileName": "Sample_Employee_Leave_Attendance_Policy.pdf",
-      "chunkIndex": 1,
-      "score": 0.4208731
-    },
-    {
-      "fileName": "Sample_Employee_Leave_Attendance_Policy.pdf",
-      "chunkIndex": 2,
-      "score": 0.35834652
-    },
-    {
-      "fileName": "Sample_Employee_Leave_Attendance_Policy.pdf",
-      "chunkIndex": 0,
-      "score": 0.30223376
-    }
-  ]
+  "Question": "What is the company maternity leave policy?",
+  "Answer": "I could not find relevant information in the uploaded documents.",
+  "Sources": [],
+  "Timings": {
+    "QuestionEmbedding": 18.2,
+    "QdrantSearch": 23.1,
+    "SimilarityFiltering": 0.4,
+    "Total": 42.8
+  }
 }
 ```
 
-**Status:** Passed.
+## 25. Similarity Search and Filtering
 
-The requested information was not present in the uploaded document, and the LLM returned the configured fallback answer instead of inventing a maternity leave entitlement.
+The search flow does the following:
 
-### Test Case 3 – Duplicate Document Upload
+1. Generate embedding for the question.
+2. Search Qdrant using `SearchSimilarChunksAsync`.
+3. Keep up to 3 chunks.
+4. Filter by minimum score of 0.50.
+5. If no chunk survives the filter, skip the LLM call.
 
-**Scenario:** Upload the same PDF multiple times.
+```csharp
+const float minimumScore = 0.50f;
 
-**Expected result:** Detect the existing SHA-256 hash and avoid storing duplicate chunks.
+relevantChunks = relevantChunks
+    .Where(chunk => chunk.Score >= minimumScore)
+    .ToList();
+```
 
-**Status:** Passed.
+This is the actual filtering rule in the controller.
 
----
+## 26. Context Preparation
 
-## 7. Current Project Status
+The chat service assembles the selected chunks into a prompt.
 
-| Feature | Status |
-|---|---|
-| PDF Upload API | Completed |
-| PDF Text Extraction | Completed |
-| Text Chunking | Completed |
-| Chunk Overlap | Completed |
-| SHA-256 Document Hashing | Completed |
-| Duplicate Document Detection | Completed |
-| Ollama Embedding Integration | Completed |
-| Qdrant Collection Setup | Completed |
-| Vector Storage | Completed |
-| Semantic Similarity Search | Completed |
-| Ollama Chat Integration | Completed |
-| Context-Based Answer Generation | Completed |
-| Source Metadata in Response | Completed |
-| Relevant Question Testing | Passed |
-| Unsupported Question Testing | Passed |
+```csharp
+var contextText = string.Join(
+    "\n\n",
+    context.Select((chunk, index) =>
+        $"Source {index + 1}:\n{chunk.Text}"));
+```
 
----
+The prompt instructs the model to answer using only the supplied context and avoid hallucination.
 
-## 8. To-Do – Upcoming Enhancements
+## 27. LLM Answer Generation
 
-### Phase 1 – Retrieval Improvements
+The chat service posts to:
 
-- [ ] Implement similarity score threshold.
-- [ ] Filter out weakly relevant chunks before sending context to the LLM.
-- [ ] Experiment with a minimum similarity score (initial test value: 0.50).
-- [ ] Validate the threshold using relevant and irrelevant questions.
-- [ ] Improve retrieval quality and context selection.
-- [ ] Avoid unnecessary LLM calls when no relevant chunks are found.
+```http
+POST http://localhost:11434/api/chat
+```
 
-### Phase 2 – Document Management
+Request body:
 
-- [ ] Implement document update/versioning.
-- [ ] Replace old document chunks when a document is updated.
-- [ ] Implement document deletion from Qdrant.
-- [ ] Add an API to list uploaded documents.
-- [ ] Handle simultaneous duplicate uploads safely.
+```json
+{
+  "model": "llama3.2:1b",
+  "messages": [
+    {
+      "role": "user",
+      "content": "You are a helpful document assistant. Answer the user's question using ONLY the provided context."
+    }
+  ],
+  "stream": false
+}
+```
 
-### Phase 3 – PDF Processing Improvements
+The response is parsed from `message.content` and returned to the caller.
 
-- [ ] Improve PDF text extraction and whitespace handling.
-- [ ] Fix merged words and extraction formatting issues.
-- [ ] Implement OCR support for scanned PDFs.
-- [ ] Explore paragraph-based or token-based chunking.
-- [ ] Experiment with different chunk sizes and overlap values.
+## 28. Source Attribution
 
-### Phase 4 – RAG Evaluation
+Each result includes source metadata from the retrieved chunk:
 
-- [ ] Prepare a set of relevant and irrelevant questions.
-- [ ] Evaluate retrieval relevance.
-- [ ] Evaluate answer correctness against source documents.
-- [ ] Measure retrieval latency and LLM response time.
-- [ ] Experiment with different embedding models.
-- [ ] Compare retrieval quality with different Top-K values.
+- fileName
+- chunkIndex
+- score
 
-### Phase 5 – Advanced RAG
+This metadata is returned as part of the search response so the caller can see which document chunk influenced the answer.
 
-- [ ] Implement metadata-based filtering.
-- [ ] Support multiple uploaded documents.
-- [ ] Add document-specific search.
-- [ ] Implement conversation history.
-- [ ] Explore query rewriting.
-- [ ] Explore reranking of retrieved chunks.
-- [ ] Improve source citations with document and page references.
+## 29. Request and Response Examples
 
-### Phase 6 – Generative AI and Agentic AI
+### OCR image test
 
-- [ ] Learn and integrate Microsoft Semantic Kernel.
-- [ ] Explore Semantic Kernel plugins and function calling.
-- [ ] Learn Model Context Protocol (MCP).
-- [ ] Implement an MCP server for document search.
-- [ ] Explore AI agents and tool orchestration.
-- [ ] Learn Microsoft Agent Framework.
-- [ ] Explore multi-agent workflows.
+```http
+POST /Documents/ocr-test
+Content-Type: multipart/form-data
+```
 
-### Phase 7 – Production Readiness
+Example successful response:
 
-- [ ] Add structured logging and exception handling.
-- [ ] Add API authentication and authorization.
-- [ ] Add file size and content validation.
-- [ ] Add configuration management for model names and endpoints.
-- [ ] Add Docker Compose for application deployment.
-- [ ] Add unit and integration tests.
-- [ ] Add monitoring and performance metrics.
+```json
+{
+  "fileName": "scan.png",
+  "extractedText": "This is OCR text from the uploaded image."
+}
+```
 
----
+### OCR PDF test
 
-## 9. Important Concepts Learned
+```http
+POST /Documents/ocr-pdf-test
+Content-Type: multipart/form-data
+```
 
-| Concept | Purpose |
-|---|---|
-| LLM | Generates human-readable responses |
-| Embeddings | Converts text into numerical vectors |
-| Vector Database | Stores and searches vector representations |
-| Chunking | Divides large documents into smaller pieces |
-| Chunk Overlap | Preserves context between chunks |
-| Cosine Similarity | Measures vector similarity |
-| Semantic Search | Finds information based on meaning |
-| Retrieval | Fetches relevant document chunks |
-| Augmentation | Adds retrieved context to the LLM prompt |
-| Generation | Produces the final answer using the LLM |
-| Hallucination | Unsupported or fabricated model output |
-| RAG | Combines retrieval with LLM-based generation |
+Example successful response:
 
----
+```json
+{
+  "fileName": "scan.pdf",
+  "extractedText": "Page 1\nOCR text from page 1\nPage 2\nOCR text from page 2"
+}
+```
 
-## 10. Final RAG Workflow – Quick Revision
+## 30. Performance Monitoring and Timings
+
+The controller measures elapsed time with a Stopwatch and records a dictionary of timing stages in the response.
+
+Timed values include:
+
+- HashCalculation
+- DuplicateCheck
+- PreviousVersionLookup
+- PdfTextExtraction
+- PdfOcrExtraction
+- ImageOcrExtraction
+- TextChunking
+- EmbeddingGeneration
+- QdrantStorage
+- PreviousVersionDeletion
+- QuestionEmbedding
+- QdrantSearch
+- SimilarityFiltering
+- LlmGeneration
+- Total
+
+These timings are also logged through ILogger.
+
+## 31. Error Handling and Edge Cases
+
+Current behavior in source code includes:
+
+- Missing or empty file => 400 BadRequest with Please upload a document.
+- Unsupported extension => 400 BadRequest with Only PDF, JPG and PNG files are supported.
+- Empty extracted text => 400 BadRequest with No readable text found in the uploaded document.
+- Empty question => 400 BadRequest with Please provide a question.
+- No relevant chunks => fallback response instead of LLM generation
+- Tesseract missing => FileNotFoundException
+- Tesseract process failure => InvalidOperationException
+
+The app does not currently include custom middleware for structured API errors.
+
+## 32. Testing Scenarios
+
+The repository does not include a dedicated automated test project, but the API is designed for these validation flows:
+
+1. Upload a valid PDF and verify chunking and storage.
+2. Upload the same PDF again and verify duplicate detection.
+3. Upload a new version of the same file name and verify replacement.
+4. Upload a scanned PDF and verify OCR fallback.
+5. Upload a JPG or PNG and verify OCR extraction.
+6. Ask a question with relevant context and verify answer + sources.
+7. Ask a question with no relevant content and verify fallback answer.
+
+## 33. Troubleshooting
+
+### Qdrant is not reachable
+
+Check that Qdrant is running on http://localhost:6333/.
+
+### Ollama returns errors
+
+Confirm the required models are installed:
+
+```bash
+ollama list
+```
+
+### Tesseract not found
+
+Verify the executable is located at:
 
 ```text
-DOCUMENT INGESTION
-------------------
-PDF Upload
-    |
-    v
-PDF Text Extraction
-    |
-    v
-Text Chunking
-    |
-    v
-Embedding Generation (all-minilm)
-    |
-    v
-Store Vectors + Metadata in Qdrant
-
-
-QUESTION AND ANSWER
--------------------
-User Question
-    |
-    v
-Generate Question Embedding
-    |
-    v
-Semantic Search in Qdrant
-    |
-    v
-Retrieve Top Relevant Chunks
-    |
-    v
-Build Prompt with Retrieved Context
-    |
-    v
-LLM (Llama 3.2 1B)
-    |
-    v
-Generate Grounded Answer
-    |
-    v
-Return Answer + Sources
+C:\Program Files\Tesseract-OCR\tesseract.exe
 ```
 
----
+### PDF extraction returns empty text
 
-## 11. Project Learning Goal
+This is a real issue in the current implementation. The controller treats empty text as a trigger for OCR fallback.
 
-The goal is to evolve this basic document-based RAG application into a more advanced AI-powered document assistant using .NET.
+### No retrieval results
 
-The learning journey will progress through:
+Check that the Qdrant collection contains points and that the embedding dimension matches the model output size.
 
-**Basic RAG → Advanced RAG → Semantic Kernel → MCP → AI Agents → Microsoft Agent Framework**
+## 34. Interview Preparation: Important Concepts
+
+This project demonstrates the following core concepts:
+
+- Retrieval-Augmented Generation
+- embedding-based semantic search
+- text chunking and overlap
+- duplicate detection using SHA-256
+- OCR for scanned documents
+- local LLM orchestration with Ollama
+- vector database usage with Qdrant
+- prompt grounding for answer generation
+
+## 35. Future Enhancements
+
+Based on the current code, practical next steps would be:
+
+- fix PdfTextExtractor so it returns actual extracted page text
+- initialize the Qdrant collection automatically if it does not exist
+- centralize model names and endpoint URLs in configuration
+- add structured logging and retry policies
+- add typed DTOs for API responses
+- add real integration tests for upload, OCR, and search flows
+- persist document metadata beyond Qdrant payloads
+- add health checks and monitoring
+
+## 36. Known Implementation Caveats
+
+This is a local proof-of-concept application, not a production-ready document AI platform.
+
+The most important caveat is visible in PdfTextExtractor:
+
+```csharp
+return await Task.FromResult(string.Empty);
+```
+
+This means the PDF extraction path silently drops the readable text it collected from each page. That is why the upload controller falls back to OCR when the extracted text is empty. This should be fixed before relying on the PDF extraction path for production workloads.
+
+## 37. Mermaid Sequence Diagram: Full Upload Flow
+
+```mermaid
+sequenceDiagram
+    participant User
+    participant Controller as DocumentsController
+    participant Hash as DocumentHashService
+    participant Q as QdrantService
+    participant Pdf as PdfTextExtractor
+    participant OCR as TesseractOcrService
+    participant Chunker as TextChunker
+    participant Emb as OllamaEmbeddingService
+    participant Ollama as Ollama
+
+    User->>Controller: POST /Documents/upload
+    Controller->>Hash: CalculateHashAsync(file stream)
+    Hash-->>Controller: SHA-256 hash
+    Controller->>Q: DocumentExistsAsync(hash)
+    Q-->>Controller: bool exists
+
+    alt Document already exists
+        Controller-->>User: Duplicate response
+    else New document
+        Controller->>Q: GetDocumentIdByFileNameAsync(fileName)
+        Q-->>Controller: existingDocumentId?
+
+        alt File extension is .pdf
+            Controller->>Pdf: ExtractTextAsync(pdfStream)
+            Pdf-->>Controller: extractedText
+            alt extractedText empty
+                Controller->>OCR: ExtractTextFromPdfAsync(stream)
+                OCR->>Ollama: Tesseract OCR on each page image
+                Ollama-->>OCR: OCR output
+                OCR-->>Controller: combined page text
+            end
+        else Image file
+            Controller->>OCR: ExtractTextFromImageAsync(tempPath)
+            OCR->>Ollama: Tesseract OCR
+            Ollama-->>OCR: OCR output
+            OCR-->>Controller: extractedText
+        end
+
+        Controller->>Chunker: ChunkText(extractedText)
+        Chunker-->>Controller: chunks
+        Controller->>Emb: GenerateEmbeddingsAsync(chunk texts)
+        Emb->>Ollama: POST /api/embed
+        Ollama-->>Emb: embeddings
+        Emb-->>Controller: float[][]
+        Controller->>Q: StoreChunksAsync(documentId, hash, fileName, texts, embeddings)
+        Q-->>Controller: success
+
+        opt Previous version exists
+            Controller->>Q: DeleteDocumentChunksAsync(existingDocumentId)
+            Q-->>Controller: success
+        end
+
+        Controller-->>User: upload result with timings
+    end
+```
+
+## 38. Mermaid Sequence Diagram: Full Search Flow
+
+```mermaid
+sequenceDiagram
+    participant User
+    participant Controller as DocumentsController
+    participant Emb as OllamaEmbeddingService
+    participant Q as QdrantService
+    participant Chat as OllamaChatService
+    participant Ollama as Ollama
+
+    User->>Controller: POST /Documents/search
+    Controller->>Emb: GenerateEmbeddingsAsync([question])
+    Emb->>Ollama: POST /api/embed
+    Ollama-->>Emb: query embedding
+    Emb-->>Controller: queryEmbedding
+    Controller->>Q: SearchSimilarChunksAsync(queryEmbedding, topK: 3)
+    Q-->>Controller: top chunks and payload
+    Controller->>Controller: Filter score >= 0.50
+
+    alt No relevant chunks
+        Controller-->>User: fallback answer + empty sources
+    else Relevant chunks found
+        Controller->>Chat: GenerateAnswerAsync(question, relevantChunks)
+        Chat->>Ollama: POST /api/chat
+        Ollama-->>Chat: model answer
+        Chat-->>Controller: generated answer
+        Controller-->>User: answer + sources + timings
+    end
+```
+
+## 39. Mermaid Diagram: End-to-End RAG Workflow
+
+```mermaid
+flowchart TD
+    A["User uploads PDF or image"] --> B["DocumentsController.Upload"]
+    B --> C["HashService.CalculateHashAsync"]
+    C --> D["QdrantService.DocumentExistsAsync"]
+    D --> E{"Existing content?"}
+    E -->|Yes| F["Return duplicate response"]
+    E -->|No| G["PdfTextExtractor or OCRService"]
+    G --> H["TextChunker.ChunkText"]
+    H --> I["OllamaEmbeddingService.GenerateEmbeddingsAsync"]
+    I --> J["Ollama /api/embed"]
+    J --> K["QdrantService.StoreChunksAsync"]
+    K --> L[("Qdrant documents collection")]
+
+    M["User asks a question"] --> N["DocumentsController.Search"]
+    N --> O["OllamaEmbeddingService.GenerateEmbeddingsAsync"]
+    O --> P["Ollama /api/embed"]
+    P --> Q["QdrantService.SearchSimilarChunksAsync"]
+    Q --> R["Filter score >= 0.50"]
+    R --> S{"Relevant chunks found?"}
+    S -->|No| T["Fallback answer"]
+    S -->|Yes| U["OllamaChatService.GenerateAnswerAsync"]
+    U --> V["Ollama /api/chat"]
+    V --> W["Answer with source metadata"]
+```
+
+## 40. Summary
+
+DocumentRAG is a compact local RAG application built in ASP.NET Core with Ollama and Qdrant. It demonstrates the full loop of document ingestion, OCR fallback, chunking, embedding generation, semantic retrieval, and grounded answer generation.
+
+The code is useful as a learning project and a functional prototype, but it has a few concrete implementation caveats. The most important one is the PDF text extraction method returning an empty string, which means the upload path relies on OCR fallback for scanned PDFs.
 

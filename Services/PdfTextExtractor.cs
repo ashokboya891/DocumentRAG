@@ -6,7 +6,7 @@ namespace DocumentRAG.Services
 {
     public class PdfTextExtractor: IPdfTextExtractor
     {
-        public string ExtractText(Stream pdfStream)
+        public async Task<string> ExtractTextAsync(Stream pdfStream)
         {
             using var document = PdfDocument.Open(pdfStream);
 
@@ -17,7 +17,7 @@ namespace DocumentRAG.Services
                 extractedText.AppendLine(page.Text);
             }
 
-            return extractedText.ToString();
+            return await Task.FromResult(string.Empty);
         }
     }
 }

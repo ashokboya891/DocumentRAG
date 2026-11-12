@@ -303,7 +303,7 @@ namespace DocumentRAG.Controllers
                 using (var pdfStream = file.OpenReadStream())
                 {
                     extractedText =
-                        _pdfTextExtractor.ExtractText(pdfStream);
+                           await _pdfTextExtractor.ExtractTextAsync(pdfStream);
                 }
 
                 timings["PdfTextExtraction"] =
