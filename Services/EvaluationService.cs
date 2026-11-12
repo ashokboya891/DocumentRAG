@@ -1,0 +1,96 @@
+﻿
+using System.Text.Json;
+using DocumentRAG.Models.Evaluation;
+using DocumentRAG.Services.Interfaces;
+
+namespace DocumentRAG.Services;
+
+public class EvaluationService : IEvaluationService
+{
+    private readonly IEmbeddingService _embeddingService;
+    private readonly IQdrantService _qdrantService;
+    private readonly IRetrievalEvaluationService _retrievalEvaluationService;
+    private readonly IWebHostEnvironment _environment;
+
+    public EvaluationService(
+        IEmbeddingService embeddingService,
+        IQdrantService qdrantService,
+        IRetrievalEvaluationService retrievalEvaluationService,
+        IWebHostEnvironment environment)
+    {
+        _embeddingService = embeddingService;
+        _qdrantService = qdrantService;
+        _retrievalEvaluationService = retrievalEvaluationService;
+        _environment = environment;
+    }
+
+    public async Task<List<EvaluationResult>> EvaluateAsync(
+        EvaluationRequest request)
+    {
+        var datasetPath = Path.Combine(
+            _environment.ContentRootPath,
+            "Evaluation",
+            "rag-test-dataset.json");
+
+        var json = await File.ReadAllTextAsync(datasetPath);
+
+        var testCases =
+            JsonSerializer.Deserialize<List<EvaluationTestCase>>(
+                json,
+                new JsonSerializerOptions
+                {
+                    PropertyNameCaseInsensitive = true
+                }) ?? [];
+
+        if (request.TestCaseIds is not null)
+        {
+            testCases = testCases
+                .Where(x => request.TestCaseIds.Contains(x.Id))
+                .ToList();
+        }
+
+        var results = new List<EvaluationResult>();
+
+        foreach (var testCase in testCases)
+        {
+            var embeddings =
+                await _embeddingService.GenerateEmbeddingsAsync(
+                    [testCase.Question]);
+
+            if (embeddings.Length == 0 || embeddings[0].Length == 0)
+                throw new InvalidOperationException(
+                    $"Embedding generation failed for test case {testCase.Id}.");
+
+            var retrievedChunks =
+                await _qdrantService.SearchSimilarChunksAsync(
+                    embeddings[0],
+                    request.TopK);
+
+            var precision =
+                _retrievalEvaluationService.CalculatePrecisionAtK(
+                    retrievedChunks,
+                    testCase.ExpectedSourceFile,
+                    testCase.ExpectedChunkIndexes);
+
+            var recall =
+                _retrievalEvaluationService.CalculateRecallAtK(
+                    retrievedChunks,
+                    testCase.ExpectedSourceFile,
+                    testCase.ExpectedChunkIndexes);
+
+            results.Add(new EvaluationResult
+            {
+                TestCaseId = testCase.Id,
+                Question = testCase.Question,
+                RetrievedChunkIndexes = retrievedChunks
+                    .Select(x => x.ChunkIndex)
+                    .ToList(),
+                PrecisionAtK = precision,
+                RecallAtK = recall,
+                RetrievedChunks = retrievedChunks
+            });
+        }
+
+        return results;
+    }
+}

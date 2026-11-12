@@ -9,6 +9,10 @@ try
 
     builder.Services.AddControllers();
 
+    builder.Services.AddScoped<IEvaluationService, EvaluationService>();
+
+    builder.Services.AddScoped<IRetrievalEvaluationService,RetrievalEvaluationService>();
+
     builder.Services.AddScoped<IOcrService, TesseractOcrService>();
 
     builder.Services.AddScoped<IDocumentHashService, DocumentHashService>();
@@ -54,6 +58,27 @@ try
     app.UseAuthorization();
 
     app.MapControllers();
+
+    //app.MapGet("/evaluation/metrics-test",
+    //(IRetrievalEvaluationService service) =>
+    //{
+    //    var retrievedChunks = new List<int> { 1, 3, 4 };
+    //    var expectedChunks = new List<int> { 1, 2 };
+
+    //    var precision = service.CalculatePrecisionAtK(
+    //        retrievedChunks, expectedChunks);
+
+    //    var recall = service.CalculateRecallAtK(
+    //        retrievedChunks, expectedChunks);
+
+    //    return Results.Ok(new
+    //    {
+    //        RetrievedChunks = retrievedChunks,
+    //        ExpectedChunks = expectedChunks,
+    //        PrecisionAtK = precision,
+    //        RecallAtK = recall
+    //    });
+    //});
 
     await app.RunAsync();
 }

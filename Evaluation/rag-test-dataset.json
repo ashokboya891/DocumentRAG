@@ -1,0 +1,23 @@
+﻿[
+  {
+    "id": 1,
+    "question": "What are the attendance rules?",
+    "expectedAnswer": "Employees must record attendance using the approved HR system.",
+    "expectedSourceFile": "Mixed_Text_and_Scanned_PDF_Test.pdf",
+    "expectedChunkIndexes": [ 1 ]
+  },
+  {
+    "id": 2,
+    "question": "What happens if an employee arrives more than 15 minutes late?",
+    "expectedAnswer": "The employee must notify their manager.",
+    "expectedSourceFile": "Mixed_Text_and_Scanned_PDF_Test.pdf",
+    "expectedChunkIndexes": [ 1 ]
+  },
+  {
+    "id": 3,
+    "question": "What are the remote working attendance requirements?",
+    "expectedAnswer": "Remote employees must remain reachable during agreed working hours and attend scheduled team meetings.",
+    "expectedSourceFile": "Mixed_Text_and_Scanned_PDF_Test.pdf",
+    "expectedChunkIndexes": [ 1 ]
+  }
+]
