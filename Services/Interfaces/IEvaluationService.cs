@@ -4,7 +4,7 @@ namespace DocumentRAG.Services.Interfaces
 {
     public interface IEvaluationService
     {
-        Task<List<EvaluationResult>> EvaluateAsync(
-                 EvaluationRequest request);
+        Task<AggregateEvaluationReport> EvaluateAsync(
+                  EvaluationRequest request);
     }
 }

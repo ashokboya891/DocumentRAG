@@ -1,22 +1,36 @@
 ﻿[
   {
-    "id": 1,
-    "question": "What are the attendance rules?",
+    "id": 4,
+    "question": "Which system should employees use to record attendance?",
     "expectedAnswer": "Employees must record attendance using the approved HR system.",
     "expectedSourceFile": "Mixed_Text_and_Scanned_PDF_Test.pdf",
     "expectedChunkIndexes": [ 1 ]
   },
   {
-    "id": 2,
-    "question": "What happens if an employee arrives more than 15 minutes late?",
+    "id": 5,
+    "question": "What should employees do if the attendance system is unavailable?",
+    "expectedAnswer": "Employees should inform their reporting manager if the attendance system is unavailable.",
+    "expectedSourceFile": "Mixed_Text_and_Scanned_PDF_Test.pdf",
+    "expectedChunkIndexes": [ 1 ]
+  },
+  {
+    "id": 6,
+    "question": "When should remote employees be available?",
+    "expectedAnswer": "Remote employees must remain reachable during agreed working hours.",
+    "expectedSourceFile": "Sample_Employee_Leave_Attendance_Policy.pdf",
+    "expectedChunkIndexes": [ 3 ]
+  },
+  {
+    "id": 7,
+    "question": "Who should an employee notify when arriving more than 15 minutes late?",
     "expectedAnswer": "The employee must notify their manager.",
     "expectedSourceFile": "Mixed_Text_and_Scanned_PDF_Test.pdf",
     "expectedChunkIndexes": [ 1 ]
   },
   {
-    "id": 3,
-    "question": "What are the remote working attendance requirements?",
-    "expectedAnswer": "Remote employees must remain reachable during agreed working hours and attend scheduled team meetings.",
+    "id": 8,
+    "question": "How should employees submit planned leave?",
+    "expectedAnswer": "Planned leave should be submitted through the HR portal in advance.",
     "expectedSourceFile": "Mixed_Text_and_Scanned_PDF_Test.pdf",
     "expectedChunkIndexes": [ 1 ]
   }
