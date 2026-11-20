@@ -21,5 +21,7 @@
         public List<RetrievedChunk> RetrievedChunks { get; set; } = [];
 
         public string FaithfulnessReason { get; set; } = string.Empty;
+
+        public string AnswerRelevanceReason { get; set; } = string.Empty;
     }
 }

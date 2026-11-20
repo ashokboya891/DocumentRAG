@@ -13,6 +13,7 @@ public class EvaluationService : IEvaluationService
     private readonly IWebHostEnvironment _environment;
     private readonly IChatCompletionService _chatCompletionService;
     private readonly IFaithfulnessEvaluationService _faithfulnessEvaluationService;
+    private readonly IAnswerRelevanceEvaluationService  _answerRelevanceEvaluationService;
 
     public EvaluationService(
         IEmbeddingService embeddingService,
@@ -20,7 +21,8 @@ public class EvaluationService : IEvaluationService
         IRetrievalEvaluationService retrievalEvaluationService,
         IWebHostEnvironment environment,
         IChatCompletionService chatCompletionService,
-        IFaithfulnessEvaluationService faithfulnessEvaluationService)
+        IFaithfulnessEvaluationService faithfulnessEvaluationService,
+        IAnswerRelevanceEvaluationService answerRelevanceEvaluationService)
     {
         _embeddingService = embeddingService;
         _qdrantService = qdrantService;
@@ -28,6 +30,7 @@ public class EvaluationService : IEvaluationService
         _environment = environment;
         _chatCompletionService = chatCompletionService;
         _faithfulnessEvaluationService = faithfulnessEvaluationService;
+        _answerRelevanceEvaluationService = answerRelevanceEvaluationService;
     }
 
     public async Task<AggregateEvaluationReport> EvaluateAsync(
@@ -75,11 +78,12 @@ public class EvaluationService : IEvaluationService
                    await _chatCompletionService.GenerateAnswerAsync(testCase.Question, retrievedChunks);
 
             var contextText = string.Join("\n\n", retrievedChunks.Select(x => x.Text));
+
             var faithfulnessResult =
-            await _faithfulnessEvaluationService.EvaluateAsync(
-        testCase.Question,
-        contextText,
-        generatedAnswer);
+            await _faithfulnessEvaluationService.EvaluateAsync(testCase.Question, contextText, generatedAnswer);
+
+            var answerRelevanceResult =
+                   await _answerRelevanceEvaluationService.EvaluateAsync(testCase.Question, generatedAnswer);
 
             var precision =
                 _retrievalEvaluationService.CalculatePrecisionAtK(
@@ -105,7 +109,9 @@ public class EvaluationService : IEvaluationService
                 RetrievedChunks = retrievedChunks,
                 GeneratedAnswer = generatedAnswer,
                 IsFaithful = faithfulnessResult.IsFaithful,
-                FaithfulnessReason = faithfulnessResult.Reason
+                FaithfulnessReason = faithfulnessResult.Reason,
+                IsAnswerRelevant = answerRelevanceResult.IsRelevant,
+                AnswerRelevanceReason = answerRelevanceResult.Reason
             });
         }
 
@@ -128,74 +134,4 @@ public class EvaluationService : IEvaluationService
 
         return report;
     }
-
-    //public async Task<List<EvaluationResult>> EvaluateAsync(
-    //    EvaluationRequest request)
-    //{
-    //    var datasetPath = Path.Combine(
-    //        _environment.ContentRootPath,
-    //        "Evaluation",
-    //        "rag-test-dataset.json");
-
-    //    var json = await File.ReadAllTextAsync(datasetPath);
-
-    //    var testCases =
-    //        JsonSerializer.Deserialize<List<EvaluationTestCase>>(
-    //            json,
-    //            new JsonSerializerOptions
-    //            {
-    //                PropertyNameCaseInsensitive = true
-    //            }) ?? [];
-
-    //    if (request.TestCaseIds is not null)
-    //    {
-    //        testCases = testCases
-    //            .Where(x => request.TestCaseIds.Contains(x.Id))
-    //            .ToList();
-    //    }
-
-    //    var results = new List<EvaluationResult>();
-
-    //    foreach (var testCase in testCases)
-    //    {
-    //        var embeddings =
-    //            await _embeddingService.GenerateEmbeddingsAsync(
-    //                [testCase.Question]);
-
-    //        if (embeddings.Length == 0 || embeddings[0].Length == 0)
-    //            throw new InvalidOperationException(
-    //                $"Embedding generation failed for test case {testCase.Id}.");
-
-    //        var retrievedChunks =
-    //            await _qdrantService.SearchSimilarChunksAsync(
-    //                embeddings[0],
-    //                request.TopK);
-
-    //        var precision =
-    //            _retrievalEvaluationService.CalculatePrecisionAtK(
-    //                retrievedChunks,
-    //                testCase.ExpectedSourceFile,
-    //                testCase.ExpectedChunkIndexes);
-
-    //        var recall =
-    //            _retrievalEvaluationService.CalculateRecallAtK(
-    //                retrievedChunks,
-    //                testCase.ExpectedSourceFile,
-    //                testCase.ExpectedChunkIndexes);
-
-    //        results.Add(new EvaluationResult
-    //        {
-    //            TestCaseId = testCase.Id,
-    //            Question = testCase.Question,
-    //            RetrievedChunkIndexes = retrievedChunks
-    //                .Select(x => x.ChunkIndex)
-    //                .ToList(),
-    //            PrecisionAtK = precision,
-    //            RecallAtK = recall,
-    //            RetrievedChunks = retrievedChunks
-    //        });
-    //    }
-
-    //    return results;
-    //}
 }
