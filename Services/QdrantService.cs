@@ -123,12 +123,22 @@ public class QdrantService : IQdrantService
             with_payload = true,
             with_vector = false
         };
-
         var response = await _httpClient.PostAsJsonAsync(
-            "collections/documents/points/scroll",
+            "collections/documents/points/search",
             request);
 
-        response.EnsureSuccessStatusCode();
+        if (!response.IsSuccessStatusCode)
+        {
+            var errorMessage =
+                await response.Content.ReadAsStringAsync();
+
+            throw new HttpRequestException(
+                $"Qdrant search failed. " +
+                $"Status: {(int)response.StatusCode}. " +
+                $"Response: {errorMessage}");
+        }
+
+        //response.EnsureSuccessStatusCode();
 
         var result = await response.Content.ReadFromJsonAsync<ScrollResponse>();
 

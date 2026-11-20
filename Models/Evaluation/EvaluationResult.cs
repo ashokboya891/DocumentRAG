@@ -19,5 +19,7 @@
         public bool IsAnswerRelevant { get; set; }
 
         public List<RetrievedChunk> RetrievedChunks { get; set; } = [];
+
+        public string FaithfulnessReason { get; set; } = string.Empty;
     }
 }

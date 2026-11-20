@@ -11,17 +11,23 @@ public class EvaluationService : IEvaluationService
     private readonly IQdrantService _qdrantService;
     private readonly IRetrievalEvaluationService _retrievalEvaluationService;
     private readonly IWebHostEnvironment _environment;
+    private readonly IChatCompletionService _chatCompletionService;
+    private readonly IFaithfulnessEvaluationService _faithfulnessEvaluationService;
 
     public EvaluationService(
         IEmbeddingService embeddingService,
         IQdrantService qdrantService,
         IRetrievalEvaluationService retrievalEvaluationService,
-        IWebHostEnvironment environment)
+        IWebHostEnvironment environment,
+        IChatCompletionService chatCompletionService,
+        IFaithfulnessEvaluationService faithfulnessEvaluationService)
     {
         _embeddingService = embeddingService;
         _qdrantService = qdrantService;
         _retrievalEvaluationService = retrievalEvaluationService;
         _environment = environment;
+        _chatCompletionService = chatCompletionService;
+        _faithfulnessEvaluationService = faithfulnessEvaluationService;
     }
 
     public async Task<AggregateEvaluationReport> EvaluateAsync(
@@ -65,6 +71,15 @@ public class EvaluationService : IEvaluationService
                 await _qdrantService.SearchSimilarChunksAsync(
                     embeddings[0],
                     request.TopK);
+            var generatedAnswer =
+                   await _chatCompletionService.GenerateAnswerAsync(testCase.Question, retrievedChunks);
+
+            var contextText = string.Join("\n\n", retrievedChunks.Select(x => x.Text));
+            var faithfulnessResult =
+            await _faithfulnessEvaluationService.EvaluateAsync(
+        testCase.Question,
+        contextText,
+        generatedAnswer);
 
             var precision =
                 _retrievalEvaluationService.CalculatePrecisionAtK(
@@ -87,7 +102,10 @@ public class EvaluationService : IEvaluationService
                     .ToList(),
                 PrecisionAtK = precision,
                 RecallAtK = recall,
-                RetrievedChunks = retrievedChunks
+                RetrievedChunks = retrievedChunks,
+                GeneratedAnswer = generatedAnswer,
+                IsFaithful = faithfulnessResult.IsFaithful,
+                FaithfulnessReason = faithfulnessResult.Reason
             });
         }
 

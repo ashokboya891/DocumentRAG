@@ -9,6 +9,8 @@ try
 
     builder.Services.AddControllers();
 
+    builder.Services.AddScoped< IFaithfulnessEvaluationService,FaithfulnessEvaluationService>();
+
     builder.Services.AddScoped<IEvaluationService, EvaluationService>();
 
     builder.Services.AddScoped<IRetrievalEvaluationService,RetrievalEvaluationService>();

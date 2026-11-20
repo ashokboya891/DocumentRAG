@@ -71,6 +71,35 @@ public class OllamaChatService : IChatCompletionService
             ?? "Unable to generate an answer.";
     }
 
+    public async Task<string> GenerateCompletionAsync(string prompt)
+    {
+        var request = new
+        {
+            model = "llama3.2:1b",
+            messages = new[]
+            {
+            new
+            {
+                role = "user",
+                content = prompt
+            }
+        },
+            stream = false
+        };
+
+        var response = await _httpClient.PostAsJsonAsync(
+            "api/chat",
+            request);
+
+        response.EnsureSuccessStatusCode();
+
+        var result = await response.Content
+            .ReadFromJsonAsync<OllamaChatResponse>();
+
+        return result?.Message?.Content
+            ?? string.Empty;
+    }
+
     private class OllamaChatResponse
     {
         [JsonPropertyName("message")]
