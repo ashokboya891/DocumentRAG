@@ -10,6 +10,7 @@ try
     builder.Services.AddControllers();
 
 
+    builder.Services.AddScoped<IQueryRewritingService,QueryRewritingService>();
 
     // Register reranking service
     builder.Services.AddScoped<IRerankingService, RerankingService>();

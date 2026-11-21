@@ -18,6 +18,8 @@ namespace DocumentRAG.Controllers
         private readonly IChatCompletionService _chatCompletionService;
         private readonly ILogger<DocumentsController> _logger;
         private readonly IOcrService _ocrService;
+        private readonly IQueryRewritingService _queryRewritingService;
+
         public DocumentsController(
             IPdfTextExtractor pdfTextExtractor,
             ITextChunker textChunker,
@@ -26,7 +28,8 @@ namespace DocumentRAG.Controllers
             IDocumentHashService documentHashService,
             IChatCompletionService chatCompletionService,
             ILogger<DocumentsController> logger,
-            IOcrService ocrService)
+            IOcrService ocrService,
+            IQueryRewritingService queryRewritingService)
         {
             _pdfTextExtractor = pdfTextExtractor;
             _textChunker = textChunker;
@@ -36,6 +39,7 @@ namespace DocumentRAG.Controllers
             _chatCompletionService = chatCompletionService;
             _logger = logger;
             _ocrService = ocrService;
+            _queryRewritingService = queryRewritingService;
         }
 
         [HttpPost("ocr-test")]
@@ -440,9 +444,26 @@ namespace DocumentRAG.Controllers
                 return BadRequest("Please provide a question.");
 
             // 1. Generate embedding for the question
+            // 1. Rewrite the original question
+            var rewrittenQuery =
+                await _queryRewritingService.RewriteQueryAsync(
+                    request.Question);
+
+            _logger.LogInformation(
+                "Original question: {OriginalQuestion}",
+                request.Question);
+
+            _logger.LogInformation(
+                "Rewritten query: {RewrittenQuery}",
+                rewrittenQuery);
+
+            // 2. Generate embedding from rewritten query
             var embeddings =
                 await _embeddingService.GenerateEmbeddingsAsync(
-                    new List<string> { request.Question });
+                    new List<string> { rewrittenQuery });
+
+            if (embeddings.Length == 0 || embeddings[0].Length == 0)
+                return StatusCode(500, "Query embedding generation failed.");
 
             var queryEmbedding = embeddings[0];
 
