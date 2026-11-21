@@ -18,7 +18,7 @@
     "question": "When should remote employees be available?",
     "expectedAnswer": "Remote employees must remain reachable during agreed working hours.",
     "expectedSourceFile": "Sample_Employee_Leave_Attendance_Policy.pdf",
-    "expectedChunkIndexes": [ 3 ]
+    "expectedChunkIndexes": [ 2, 3 ]
   },
   {
     "id": 7,

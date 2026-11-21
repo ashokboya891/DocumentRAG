@@ -104,6 +104,7 @@ public class QdrantService : IQdrantService
 
         return result?.Result?.Points?.Count > 0;
     }
+
     public async Task<Guid?> GetDocumentIdByFileNameAsync(string fileName)
     {
         var request = new
@@ -123,8 +124,9 @@ public class QdrantService : IQdrantService
             with_payload = true,
             with_vector = false
         };
+
         var response = await _httpClient.PostAsJsonAsync(
-            "collections/documents/points/search",
+            "collections/documents/points/scroll",
             request);
 
         if (!response.IsSuccessStatusCode)
@@ -133,12 +135,10 @@ public class QdrantService : IQdrantService
                 await response.Content.ReadAsStringAsync();
 
             throw new HttpRequestException(
-                $"Qdrant search failed. " +
+                $"Qdrant scroll failed. " +
                 $"Status: {(int)response.StatusCode}. " +
                 $"Response: {errorMessage}");
         }
-
-        //response.EnsureSuccessStatusCode();
 
         var result = await response.Content.ReadFromJsonAsync<ScrollResponse>();
 
@@ -149,6 +149,7 @@ public class QdrantService : IQdrantService
 
         return point.Payload.DocumentId;
     }
+
 
     public async Task StoreChunksAsync(
         Guid documentId,

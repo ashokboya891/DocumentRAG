@@ -56,6 +56,11 @@ public class AnswerRelevanceEvaluationService
         var response = await _chatCompletionService
             .GenerateCompletionAsync(prompt);
 
+        // Temporary debugging
+        Console.WriteLine("========== OLLAMA RESPONSE ==========");
+        Console.WriteLine(response);
+        Console.WriteLine("=====================================");
+
         var json = ExtractJson(response);
 
         var result =

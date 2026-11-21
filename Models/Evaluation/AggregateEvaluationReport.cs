@@ -23,5 +23,16 @@
         public int RetrievalPrecisionWarningCount { get; set; }
 
         public int RetrievalRecallWarningCount { get; set; }
+
+        public int PassedCaseCount { get; set; }
+
+        public int WarningCaseCount { get; set; }
+
+        public double PassRate { get; set; }
+
+        public double WarningRate { get; set; }
+
+        public double FailureRate { get; set; }
     }
+
 }

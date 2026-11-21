@@ -175,6 +175,27 @@ public class EvaluationService : IEvaluationService
            .SelectMany(x => x.FailureAnalysis.Findings)
            .Count(x => x.Category == "Retrieval Recall"),
 
+            PassedCaseCount = results.Count(
+    x => x.FailureAnalysis.Status == "Passed"),
+
+            WarningCaseCount = results.Count(
+    x => x.FailureAnalysis.Status == "Warning"),
+
+            PassRate = results.Count > 0
+    ? results.Count(x => x.FailureAnalysis.Status == "Passed")
+        * 100.0 / results.Count
+    : 0,
+
+            WarningRate = results.Count > 0
+    ? results.Count(x => x.FailureAnalysis.Status == "Warning")
+        * 100.0 / results.Count
+    : 0,
+
+            FailureRate = results.Count > 0
+    ? results.Count(x => x.FailureAnalysis.Status == "Failed")
+        * 100.0 / results.Count
+    : 0,
+
             IndividualResults = results
         };
 
