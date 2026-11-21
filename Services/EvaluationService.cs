@@ -13,7 +13,8 @@ public class EvaluationService : IEvaluationService
     private readonly IWebHostEnvironment _environment;
     private readonly IChatCompletionService _chatCompletionService;
     private readonly IFaithfulnessEvaluationService _faithfulnessEvaluationService;
-    private readonly IAnswerRelevanceEvaluationService  _answerRelevanceEvaluationService;
+    private readonly IAnswerRelevanceEvaluationService _answerRelevanceEvaluationService;
+    private readonly EvaluationFailureAnalyzer _failureAnalyzer;
 
     public EvaluationService(
         IEmbeddingService embeddingService,
@@ -22,7 +23,8 @@ public class EvaluationService : IEvaluationService
         IWebHostEnvironment environment,
         IChatCompletionService chatCompletionService,
         IFaithfulnessEvaluationService faithfulnessEvaluationService,
-        IAnswerRelevanceEvaluationService answerRelevanceEvaluationService)
+        IAnswerRelevanceEvaluationService answerRelevanceEvaluationService,
+        EvaluationFailureAnalyzer failureAnalyzer)
     {
         _embeddingService = embeddingService;
         _qdrantService = qdrantService;
@@ -31,6 +33,7 @@ public class EvaluationService : IEvaluationService
         _chatCompletionService = chatCompletionService;
         _faithfulnessEvaluationService = faithfulnessEvaluationService;
         _answerRelevanceEvaluationService = answerRelevanceEvaluationService;
+        _failureAnalyzer = failureAnalyzer;
     }
 
     public async Task<AggregateEvaluationReport> EvaluateAsync(
@@ -74,16 +77,26 @@ public class EvaluationService : IEvaluationService
                 await _qdrantService.SearchSimilarChunksAsync(
                     embeddings[0],
                     request.TopK);
-            var generatedAnswer =
-                   await _chatCompletionService.GenerateAnswerAsync(testCase.Question, retrievedChunks);
 
-            var contextText = string.Join("\n\n", retrievedChunks.Select(x => x.Text));
+            var generatedAnswer =
+                await _chatCompletionService.GenerateAnswerAsync(
+                    testCase.Question,
+                    retrievedChunks);
+
+            var contextText = string.Join(
+                "\n\n",
+                retrievedChunks.Select(x => x.Text));
 
             var faithfulnessResult =
-            await _faithfulnessEvaluationService.EvaluateAsync(testCase.Question, contextText, generatedAnswer);
+                await _faithfulnessEvaluationService.EvaluateAsync(
+                    testCase.Question,
+                    contextText,
+                    generatedAnswer);
 
             var answerRelevanceResult =
-                   await _answerRelevanceEvaluationService.EvaluateAsync(testCase.Question, generatedAnswer);
+                await _answerRelevanceEvaluationService.EvaluateAsync(
+                    testCase.Question,
+                    generatedAnswer);
 
             var precision =
                 _retrievalEvaluationService.CalculatePrecisionAtK(
@@ -97,26 +110,36 @@ public class EvaluationService : IEvaluationService
                     testCase.ExpectedSourceFile,
                     testCase.ExpectedChunkIndexes);
 
-            results.Add(new EvaluationResult
+            // Create individual evaluation result
+            var evaluationResult = new EvaluationResult
             {
                 TestCaseId = testCase.Id,
                 Question = testCase.Question,
+
                 RetrievedChunkIndexes = retrievedChunks
                     .Select(x => x.ChunkIndex)
                     .ToList(),
+
                 PrecisionAtK = precision,
                 RecallAtK = recall,
                 RetrievedChunks = retrievedChunks,
                 GeneratedAnswer = generatedAnswer,
+
                 IsFaithful = faithfulnessResult.IsFaithful,
                 FaithfulnessReason = faithfulnessResult.Reason,
+
                 IsAnswerRelevant = answerRelevanceResult.IsRelevant,
                 AnswerRelevanceReason = answerRelevanceResult.Reason
-            });
+            };
+
+            // Perform automatic failure analysis
+            evaluationResult.FailureAnalysis =
+                _failureAnalyzer.Analyze(evaluationResult);
+
+            results.Add(evaluationResult);
         }
 
         // Aggregate individual evaluation results
-
         var report = new AggregateEvaluationReport
         {
             TotalTestCases = results.Count,

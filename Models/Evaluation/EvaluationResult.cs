@@ -23,5 +23,7 @@
         public string FaithfulnessReason { get; set; } = string.Empty;
 
         public string AnswerRelevanceReason { get; set; } = string.Empty;
+
+        public FailureAnalysisResult FailureAnalysis { get; set; } = new();
     }
 }
