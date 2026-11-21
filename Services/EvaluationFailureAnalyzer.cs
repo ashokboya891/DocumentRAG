@@ -30,14 +30,24 @@ public class EvaluationFailureAnalyzer
             });
         }
 
-        if (!result.IsFaithful)
+        if (result.IsFaithful == false)
         {
             analysis.Findings.Add(new FailureFinding
             {
                 Category = "Faithfulness",
                 Severity = "Failure",
-                Description = "The generated answer may contain unsupported information.",
+                Description = "The generated answer contains unsupported or contradictory information.",
                 Recommendation = "Review the retrieved context and answer generation."
+            });
+        }
+        else if (result.IsFaithful == null)
+        {
+            analysis.Findings.Add(new FailureFinding
+            {
+                Category = "Faithfulness Evaluation",
+                Severity = "Warning",
+                Description = "Faithfulness could not be evaluated.",
+                Recommendation = "Review the faithfulness evaluator response and Ollama JSON parsing."
             });
         }
 

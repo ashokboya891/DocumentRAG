@@ -9,13 +9,22 @@ try
 
     builder.Services.AddControllers();
 
+
+
+    // Register reranking service
+    builder.Services.AddScoped<IRerankingService, RerankingService>();
+
+    // Register evaluation service
+    builder.Services.AddScoped<IEvaluationService, EvaluationService>();
+
+    builder.Services.AddScoped<IRetrievalEvaluationService, RetrievalEvaluationService>();
+
     builder.Services.AddSingleton<EvaluationFailureAnalyzer>();
 
     builder.Services.AddScoped< IAnswerRelevanceEvaluationService,AnswerRelevanceEvaluationService>();
 
     builder.Services.AddScoped< IFaithfulnessEvaluationService,FaithfulnessEvaluationService>();
 
-    builder.Services.AddScoped<IEvaluationService, EvaluationService>();
 
     builder.Services.AddScoped<IRetrievalEvaluationService,RetrievalEvaluationService>();
 

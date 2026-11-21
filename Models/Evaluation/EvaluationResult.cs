@@ -14,7 +14,7 @@
 
         public double RecallAtK { get; set; }
 
-        public bool IsFaithful { get; set; }
+        public bool? IsFaithful { get; set; }
 
         public bool IsAnswerRelevant { get; set; }
 

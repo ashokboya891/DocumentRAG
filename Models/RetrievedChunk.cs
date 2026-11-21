@@ -12,6 +12,10 @@
 
         public string Text { get; set; } = string.Empty;
 
+        // Original Qdrant similarity score
         public float Score { get; set; }
+
+        // LLM reranking score
+        public float RerankScore { get; set; }
     }
 }

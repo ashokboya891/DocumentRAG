@@ -71,6 +71,7 @@ public class OllamaChatService : IChatCompletionService
             ?? "Unable to generate an answer.";
     }
 
+
     public async Task<string> GenerateCompletionAsync(string prompt)
     {
         var request = new
@@ -84,7 +85,12 @@ public class OllamaChatService : IChatCompletionService
                 content = prompt
             }
         },
-            stream = false
+            format = "json",
+            stream = false,
+            options = new
+            {
+                temperature = 0.1
+            }
         };
 
         var response = await _httpClient.PostAsJsonAsync(

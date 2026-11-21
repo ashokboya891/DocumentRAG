@@ -8,7 +8,7 @@ public class QdrantService : IQdrantService
 {
     private readonly HttpClient _httpClient;
 
-    private const float MinimumSimilarityScore = 0.60f;
+    private const float MinimumSimilarityScore = 0.50f;
 
     public QdrantService(HttpClient httpClient)
     {
@@ -42,9 +42,10 @@ public class QdrantService : IQdrantService
         response.EnsureSuccessStatusCode();
     }
 
+
     public async Task<List<RetrievedChunk>> SearchSimilarChunksAsync(
-    float[] queryEmbedding,
-    int topK = 3)
+        float[] queryEmbedding,
+        int topK = 3)
     {
         var request = new
         {
@@ -60,21 +61,39 @@ public class QdrantService : IQdrantService
 
         response.EnsureSuccessStatusCode();
 
-        var result = await response.Content.ReadFromJsonAsync<QdrantSearchResponse>();
+        var result = await response.Content
+            .ReadFromJsonAsync<QdrantSearchResponse>();
 
         if (result?.Result == null)
             return [];
 
-        return result.Result.Where(point => point.Score >= MinimumSimilarityScore).
-                Select(point => new RetrievedChunk
+        // Debug: inspect original Qdrant similarity scores
+        Console.WriteLine($"Minimum similarity threshold: {MinimumSimilarityScore}");
+
+        foreach (var point in result.Result)
         {
-            DocumentId = Guid.Parse(point.Payload.DocumentId),
-            DocumentHash = point.Payload.DocumentHash,
-            FileName = point.Payload.FileName,
-            ChunkIndex = point.Payload.ChunkIndex,
-            Text = point.Payload.Text,
-            Score = point.Score
-        }).ToList();
+            Console.WriteLine(
+                $"Chunk: {point.Payload.ChunkIndex}, " +
+                $"Score: {point.Score}, " +
+                $"Passed: {point.Score >= MinimumSimilarityScore}");
+        }
+
+        var filteredChunks = result.Result
+            .Where(point => point.Score >= MinimumSimilarityScore)
+            .Select(point => new RetrievedChunk
+            {
+                DocumentId = Guid.Parse(point.Payload.DocumentId),
+                DocumentHash = point.Payload.DocumentHash,
+                FileName = point.Payload.FileName,
+                ChunkIndex = point.Payload.ChunkIndex,
+                Text = point.Payload.Text,
+                Score = point.Score
+            })
+            .ToList();
+
+        Console.WriteLine($"Chunks after threshold filtering: {filteredChunks.Count}");
+
+        return filteredChunks;
     }
 
     public async Task<bool> DocumentExistsAsync(string documentHash)

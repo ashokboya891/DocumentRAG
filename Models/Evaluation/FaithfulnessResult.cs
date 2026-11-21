@@ -2,7 +2,7 @@
 {
     public class FaithfulnessResult
     {
-        public bool IsFaithful { get; set; }
+        public bool? IsFaithful { get; set; }
 
         public string Reason { get; set; } = string.Empty;
     }

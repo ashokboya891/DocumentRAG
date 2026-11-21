@@ -33,6 +33,8 @@
         public double WarningRate { get; set; }
 
         public double FailureRate { get; set; }
+
+        public int FaithfulnessEvaluatedCount { get; set; }
     }
 
 }
