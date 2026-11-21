@@ -8,6 +8,8 @@ public class QdrantService : IQdrantService
 {
     private readonly HttpClient _httpClient;
 
+    private const float MinimumSimilarityScore = 0.60f;
+
     public QdrantService(HttpClient httpClient)
     {
         _httpClient = httpClient;
@@ -63,7 +65,8 @@ public class QdrantService : IQdrantService
         if (result?.Result == null)
             return [];
 
-        return result.Result.Select(point => new RetrievedChunk
+        return result.Result.Where(point => point.Score >= MinimumSimilarityScore).
+                Select(point => new RetrievedChunk
         {
             DocumentId = Guid.Parse(point.Payload.DocumentId),
             DocumentHash = point.Payload.DocumentHash,
