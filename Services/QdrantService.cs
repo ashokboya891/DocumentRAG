@@ -43,14 +43,38 @@ public class QdrantService : IQdrantService
     }
 
 
+
     public async Task<List<RetrievedChunk>> SearchSimilarChunksAsync(
         float[] queryEmbedding,
-        int topK = 3)
+        int topK = 3,
+        Guid? documentId = null)
     {
+        object? filter = null;
+
+        // Apply document filter only when documentId is provided.
+        if (documentId.HasValue)
+        {
+            filter = new
+            {
+                must = new[]
+                {
+                new
+                {
+                    key = "documentId",
+                    match = new
+                    {
+                        value = documentId.Value.ToString()
+                    }
+                }
+            }
+            };
+        }
+
         var request = new
         {
             vector = queryEmbedding,
             limit = topK,
+            filter,
             with_payload = true,
             with_vector = false
         };
@@ -67,12 +91,16 @@ public class QdrantService : IQdrantService
         if (result?.Result == null)
             return [];
 
-        // Debug: inspect original Qdrant similarity scores
-        Console.WriteLine($"Minimum similarity threshold: {MinimumSimilarityScore}");
+        Console.WriteLine(
+            $"Search document filter: {documentId?.ToString() ?? "All documents"}");
+
+        Console.WriteLine(
+            $"Minimum similarity threshold: {MinimumSimilarityScore}");
 
         foreach (var point in result.Result)
         {
             Console.WriteLine(
+                $"File: {point.Payload.FileName}, " +
                 $"Chunk: {point.Payload.ChunkIndex}, " +
                 $"Score: {point.Score}, " +
                 $"Passed: {point.Score >= MinimumSimilarityScore}");
@@ -91,10 +119,12 @@ public class QdrantService : IQdrantService
             })
             .ToList();
 
-        Console.WriteLine($"Chunks after threshold filtering: {filteredChunks.Count}");
+        Console.WriteLine(
+            $"Chunks after threshold filtering: {filteredChunks.Count}");
 
         return filteredChunks;
     }
+
 
     public async Task<bool> DocumentExistsAsync(string documentHash)
     {

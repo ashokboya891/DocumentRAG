@@ -451,11 +451,12 @@ namespace DocumentRAG.Controllers
 
             // 2. Retrieve relevant chunks from Qdrant
             timer.Restart();
-
+        
             var relevantChunks =
                 await _qdrantService.SearchSimilarChunksAsync(
                     queryEmbedding,
-                    topK: 3);
+                    topK: 3,
+                    documentId: request.DocumentId);
 
             timings["QdrantSearch"] =
                 timer.Elapsed.TotalMilliseconds;
