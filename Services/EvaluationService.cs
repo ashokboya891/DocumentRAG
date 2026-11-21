@@ -145,12 +145,35 @@ public class EvaluationService : IEvaluationService
             TotalTestCases = results.Count,
 
             AveragePrecisionAtK = results.Count > 0
-                ? results.Average(x => x.PrecisionAtK)
-                : 0,
+           ? results.Average(x => x.PrecisionAtK)
+           : 0,
 
             AverageRecallAtK = results.Count > 0
-                ? results.Average(x => x.RecallAtK)
-                : 0,
+           ? results.Average(x => x.RecallAtK)
+           : 0,
+
+            FaithfulAnswerCount = results.Count(x => x.IsFaithful),
+
+            RelevantAnswerCount = results.Count(x => x.IsAnswerRelevant),
+
+            FailureCaseCount = results.Count(
+           x => x.FailureAnalysis.HasFailure),
+
+            FaithfulnessRate = results.Count > 0
+           ? results.Count(x => x.IsFaithful) * 100.0 / results.Count
+           : 0,
+
+            AnswerRelevanceRate = results.Count > 0
+           ? results.Count(x => x.IsAnswerRelevant) * 100.0 / results.Count
+           : 0,
+
+            RetrievalPrecisionWarningCount = results
+           .SelectMany(x => x.FailureAnalysis.Findings)
+           .Count(x => x.Category == "Retrieval Precision"),
+
+            RetrievalRecallWarningCount = results
+           .SelectMany(x => x.FailureAnalysis.Findings)
+           .Count(x => x.Category == "Retrieval Recall"),
 
             IndividualResults = results
         };
