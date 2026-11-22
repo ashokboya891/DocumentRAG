@@ -239,12 +239,13 @@ public class QdrantService : IQdrantService
     }
 
 
+
     public async Task<List<RetrievedChunk>> SearchKeywordChunksAsync(
         string question,
         int topK = 3,
         Guid? documentId = null)
     {
-        // Remove common words that don't help keyword search.
+        // 1. Remove common words
         var stopWords = new HashSet<string>
     {
         "what", "are", "the", "for", "is",
@@ -253,7 +254,7 @@ public class QdrantService : IQdrantService
         "can", "when", "who", "and"
     };
 
-        // Extract meaningful individual keywords.
+        // 2. Extract meaningful search terms
         var searchTerms = question
             .ToLowerInvariant()
             .Split(
@@ -266,7 +267,7 @@ public class QdrantService : IQdrantService
         if (searchTerms.Count == 0)
             return new List<RetrievedChunk>();
 
-        // Each keyword is an alternative match.
+        // 3. Create Qdrant keyword conditions
         var shouldConditions = searchTerms
             .Select(term => (object)new
             {
@@ -277,7 +278,7 @@ public class QdrantService : IQdrantService
 
         var mustConditions = new List<object>();
 
-        // Apply document filter only when a document is selected.
+        // 4. Apply optional document filter
         if (documentId.HasValue)
         {
             mustConditions.Add(new
@@ -297,11 +298,12 @@ public class QdrantService : IQdrantService
                 must = mustConditions,
                 should = shouldConditions
             },
-            limit = topK,
+            limit = 100,
             with_payload = true,
             with_vector = false
         };
 
+        // 5. Execute Qdrant scroll
         var response = await _httpClient.PostAsJsonAsync(
             "collections/documents/points/scroll",
             request);
@@ -317,9 +319,19 @@ public class QdrantService : IQdrantService
 
         var chunks = new List<RetrievedChunk>();
 
+        // 6. Calculate keyword match count for every chunk
         foreach (var point in points.EnumerateArray())
         {
             var payload = point.GetProperty("payload");
+
+            var text = payload
+                .GetProperty("text")
+                .GetString() ?? string.Empty;
+
+            var lowerText = text.ToLowerInvariant();
+
+            var matchedTerms = searchTerms
+                .Count(term => lowerText.Contains(term));
 
             chunks.Add(new RetrievedChunk
             {
@@ -335,14 +347,20 @@ public class QdrantService : IQdrantService
                 ChunkIndex = payload
                     .GetProperty("chunkIndex").GetInt32(),
 
-                Text = payload
-                    .GetProperty("text").GetString()!,
+                Text = text,
 
-                Score = 0
+                // Temporary keyword relevance score
+                Score = matchedTerms
             });
         }
 
-        return chunks;
+        // 7. Sort by keyword match count
+        var rankedChunks = chunks
+            .OrderByDescending(chunk => chunk.Score)
+            .Take(topK)
+            .ToList();
+
+        return rankedChunks;
     }
 
     private class ScrollResponse

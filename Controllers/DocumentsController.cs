@@ -19,6 +19,7 @@ namespace DocumentRAG.Controllers
         private readonly ILogger<DocumentsController> _logger;
         private readonly IOcrService _ocrService;
         private readonly IQueryRewritingService _queryRewritingService;
+        private readonly IHybridSearchService _hybridSearchService;
 
         public DocumentsController(
             IPdfTextExtractor pdfTextExtractor,
@@ -29,7 +30,8 @@ namespace DocumentRAG.Controllers
             IChatCompletionService chatCompletionService,
             ILogger<DocumentsController> logger,
             IOcrService ocrService,
-            IQueryRewritingService queryRewritingService)
+            IQueryRewritingService queryRewritingService,
+            IHybridSearchService hybridSearchService)
         {
             _pdfTextExtractor = pdfTextExtractor;
             _textChunker = textChunker;
@@ -40,6 +42,7 @@ namespace DocumentRAG.Controllers
             _logger = logger;
             _ocrService = ocrService;
             _queryRewritingService = queryRewritingService;
+            _hybridSearchService = hybridSearchService;
         }
 
         [HttpPost("ocr-test")]
@@ -79,156 +82,6 @@ namespace DocumentRAG.Controllers
                     System.IO.File.Delete(tempPath);
             }
         }
-
-        //[HttpPost("upload")]
-        //[Consumes("multipart/form-data")]
-        //public async Task<IActionResult> Upload(IFormFile file)
-        //{
-        //    var totalTimer = Stopwatch.StartNew();
-        //    var timings = new Dictionary<string, double>();
-        //    var timer = Stopwatch.StartNew();
-
-        //    if (file == null || file.Length == 0)
-        //        return BadRequest("Please upload a PDF.");
-
-        //    if (!Path.GetExtension(file.FileName)
-        //        .Equals(".pdf", StringComparison.OrdinalIgnoreCase))
-        //        return BadRequest("Only PDF files are supported.");
-
-        //    // 1. Calculate document hash
-        //    string documentHash;
-
-        //    using (var hashStream = file.OpenReadStream())
-        //    {
-        //        documentHash = await _documentHashService
-        //            .CalculateHashAsync(hashStream);
-        //    }
-
-        //    timings["HashCalculation"] =
-        //        timer.Elapsed.TotalMilliseconds;
-
-        //    // 2. Check whether exact document content already exists
-        //    timer.Restart();
-
-        //    var exists = await _qdrantService
-        //        .DocumentExistsAsync(documentHash);
-
-        //    timings["DuplicateCheck"] =
-        //        timer.Elapsed.TotalMilliseconds;
-
-        //    if (exists)
-        //    {
-        //        totalTimer.Stop();
-
-        //        timings["Total"] =
-        //            totalTimer.Elapsed.TotalMilliseconds;
-
-        //        _logger.LogInformation(
-        //            "Duplicate document upload timings: {@Timings}",
-        //            timings);
-
-        //        return Ok(new
-        //        {
-        //            Message = "Document already exists.",
-        //            DocumentHash = documentHash,
-        //            StoredInQdrant = false,
-        //            Timings = timings
-        //        });
-        //    }
-
-        //    // 3. Find previous version using the same filename
-        //    timer.Restart();
-
-        //    var existingDocumentId = await _qdrantService
-        //        .GetDocumentIdByFileNameAsync(file.FileName);
-
-        //    timings["PreviousVersionLookup"] =
-        //        timer.Elapsed.TotalMilliseconds;
-
-        //    // 4. Extract PDF text
-        //    timer.Restart();
-
-        //    using var pdfStream = file.OpenReadStream();
-
-        //    var extractedText =
-        //        _pdfTextExtractor.ExtractText(pdfStream);
-        //    _logger.LogInformation(
-        //        "Extracted PDF text: {ExtractedText}",
-        //      extractedText);
-
-        //    timings["PdfTextExtraction"] =
-        //        timer.Elapsed.TotalMilliseconds;
-
-        //    if (string.IsNullOrWhiteSpace(extractedText))
-        //        return BadRequest("No readable text found.");
-
-        //    // 5. Split text into chunks
-        //    timer.Restart();
-
-        //    var chunks = _textChunker.ChunkText(extractedText);
-
-        //    var texts = chunks.Select(x => x.Text).ToList();
-
-        //    timings["TextChunking"] =
-        //        timer.Elapsed.TotalMilliseconds;
-
-        //    // 6. Generate embeddings
-        //    timer.Restart();
-
-        //    var embeddings =
-        //        await _embeddingService.GenerateEmbeddingsAsync(texts);
-
-        //    timings["EmbeddingGeneration"] =
-        //        timer.Elapsed.TotalMilliseconds;
-
-        //    // 7. Store new version in Qdrant
-        //    timer.Restart();
-
-        //    var documentId = Guid.NewGuid();
-
-        //    await _qdrantService.StoreChunksAsync(
-        //        documentId,
-        //        documentHash,
-        //        file.FileName,
-        //        texts,
-        //        embeddings);
-
-        //    timings["QdrantStorage"] =
-        //        timer.Elapsed.TotalMilliseconds;
-
-        //    // 8. Delete previous version after new version is stored
-        //    if (existingDocumentId.HasValue)
-        //    {
-        //        timer.Restart();
-
-        //        await _qdrantService.DeleteDocumentChunksAsync(
-        //            existingDocumentId.Value);
-
-        //        timings["PreviousVersionDeletion"] =
-        //            timer.Elapsed.TotalMilliseconds;
-        //    }
-
-        //    totalTimer.Stop();
-
-        //    timings["Total"] =
-        //        totalTimer.Elapsed.TotalMilliseconds;
-
-        //    _logger.LogInformation(
-        //        "Document upload timings: {@Timings}",
-        //        timings);
-
-        //    return Ok(new
-        //    {
-        //        DocumentId = documentId,
-        //        DocumentHash = documentHash,
-        //        FileName = file.FileName,
-        //        TotalChunks = chunks.Count,
-        //        TotalEmbeddings = embeddings.Length,
-        //        PreviousVersionReplaced = existingDocumentId.HasValue,
-        //        StoredInQdrant = true,
-        //        Timings = timings
-        //    });
-        //}
 
         [HttpPost("upload")]
         [Consumes("multipart/form-data")]
@@ -476,7 +329,7 @@ namespace DocumentRAG.Controllers
             // 3. Vector search
             timer.Restart();
 
-            var relevantChunks =
+            var vectorChunks =
                 await _qdrantService.SearchSimilarChunksAsync(
                     queryEmbedding,
                     topK: 3,
@@ -485,7 +338,32 @@ namespace DocumentRAG.Controllers
             timings["QdrantSearch"] =
                 timer.Elapsed.TotalMilliseconds;
 
-            // 4. Keyword search
+            _logger.LogInformation(
+                "Vector search returned {VectorCount} chunks.",
+                vectorChunks.Count);
+
+            // 4. Apply similarity threshold to vector results
+            timer.Restart();
+
+            const float minimumScore = 0.50f;
+
+            vectorChunks = vectorChunks
+                .Where(chunk => chunk.Score >= minimumScore)
+                .ToList();
+
+            timings["SimilarityFiltering"] =
+                timer.Elapsed.TotalMilliseconds;
+
+            _logger.LogInformation(
+                "Vector chunks after threshold filtering: {@Chunks}",
+                vectorChunks.Select(x => new
+                {
+                    x.FileName,
+                    x.ChunkIndex,
+                    x.Score
+                }));
+
+            // 5. Keyword search
             timer.Restart();
 
             var keywordChunks =
@@ -498,18 +376,8 @@ namespace DocumentRAG.Controllers
                 timer.Elapsed.TotalMilliseconds;
 
             _logger.LogInformation(
-                "Vector search returned {VectorCount} chunks. Keyword search returned {KeywordCount} chunks.",
-                relevantChunks.Count,
+                "Keyword search returned {KeywordCount} chunks.",
                 keywordChunks.Count);
-
-            _logger.LogInformation(
-                "Vector chunks: {@Chunks}",
-                relevantChunks.Select(x => new
-                {
-                    x.FileName,
-                    x.ChunkIndex,
-                    x.Score
-                }));
 
             _logger.LogInformation(
                 "Keyword chunks: {@Chunks}",
@@ -519,23 +387,32 @@ namespace DocumentRAG.Controllers
                     x.ChunkIndex
                 }));
 
-            // 5. Apply similarity threshold to vector results
+            // 6. Combine vector and keyword results using RRF
             timer.Restart();
 
-            const float minimumScore = 0.50f;
+            var relevantChunks =
+                _hybridSearchService.CombineResults(
+                    vectorChunks,
+                    keywordChunks,
+                    topK: 3);
 
-            relevantChunks = relevantChunks
-                .Where(chunk => chunk.Score >= minimumScore)
-                .ToList();
-
-            timings["SimilarityFiltering"] =
+            timings["HybridSearch"] =
                 timer.Elapsed.TotalMilliseconds;
 
             _logger.LogInformation(
-                "Chunks after threshold filtering: {Count}",
+                "Hybrid search returned {HybridCount} chunks.",
                 relevantChunks.Count);
 
-            // 6. Return fallback if no relevant chunks are found
+            _logger.LogInformation(
+                "Hybrid search results: {@Chunks}",
+                relevantChunks.Select(x => new
+                {
+                    x.FileName,
+                    x.ChunkIndex,
+                    x.Score
+                }));
+
+            // 7. Return fallback if no relevant chunks are found
             if (relevantChunks.Count == 0)
             {
                 totalTimer.Stop();
@@ -556,7 +433,7 @@ namespace DocumentRAG.Controllers
                 });
             }
 
-            // 7. Generate answer using retrieved context
+            // 8. Generate answer using hybrid retrieved context
             timer.Restart();
 
             var answer =
@@ -567,7 +444,7 @@ namespace DocumentRAG.Controllers
             timings["LlmGeneration"] =
                 timer.Elapsed.TotalMilliseconds;
 
-            // 8. Return answer and source information
+            // 9. Return answer and source information
             totalTimer.Stop();
 
             timings["Total"] =
@@ -590,6 +467,7 @@ namespace DocumentRAG.Controllers
                 Timings = timings
             });
         }
+
 
         [HttpPost("ocr-pdf-test")]
         public async Task<IActionResult> TestPdfOcr(IFormFile file)

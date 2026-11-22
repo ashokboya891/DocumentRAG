@@ -9,6 +9,7 @@ try
 
     builder.Services.AddControllers();
 
+   builder.Services.AddScoped<IHybridSearchService, HybridSearchService>();
 
     builder.Services.AddScoped<IQueryRewritingService,QueryRewritingService>();
 
