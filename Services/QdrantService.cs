@@ -1,5 +1,6 @@
 ﻿using System.Net.Http.Json;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using DocumentRAG.Models;
 using DocumentRAG.Services.Interfaces;
 
@@ -377,9 +378,14 @@ public class QdrantService : IQdrantService
                 .GetString() ?? string.Empty;
 
             var lowerText = text.ToLowerInvariant();
+            var contentTerms = Regex
+                .Matches(lowerText, @"\b[\p{L}\p{N}]+\b")
+                .Cast<Match>()
+                .Select(match => match.Value)
+                .ToHashSet();
 
-            var matchedTerms = searchTerms
-                .Count(term => lowerText.Contains(term));
+            var matchedTerms = searchTerms.Count(
+                term => contentTerms.Contains(term));
 
             // 7. Create retrieved chunk
             chunks.Add(new RetrievedChunk

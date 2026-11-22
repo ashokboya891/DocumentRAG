@@ -103,7 +103,7 @@ public class OllamaChatService : IChatCompletionService
             options = new
             {
                 temperature = 0.1,
-                num_predict = 100
+                num_predict = 300
             }
         };
 
