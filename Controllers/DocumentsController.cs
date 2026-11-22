@@ -431,7 +431,6 @@ namespace DocumentRAG.Controllers
             });
         }
 
-
         [HttpPost("search")]
         public async Task<IActionResult> Search(
             [FromBody] SearchRequest request)
@@ -443,11 +442,13 @@ namespace DocumentRAG.Controllers
             if (string.IsNullOrWhiteSpace(request.Question))
                 return BadRequest("Please provide a question.");
 
-            // 1. Generate embedding for the question
             // 1. Rewrite the original question
             var rewrittenQuery =
                 await _queryRewritingService.RewriteQueryAsync(
                     request.Question);
+
+            timings["QueryRewriting"] =
+                timer.Elapsed.TotalMilliseconds;
 
             _logger.LogInformation(
                 "Original question: {OriginalQuestion}",
@@ -458,21 +459,23 @@ namespace DocumentRAG.Controllers
                 rewrittenQuery);
 
             // 2. Generate embedding from rewritten query
+            timer.Restart();
+
             var embeddings =
                 await _embeddingService.GenerateEmbeddingsAsync(
                     new List<string> { rewrittenQuery });
+
+            timings["QuestionEmbedding"] =
+                timer.Elapsed.TotalMilliseconds;
 
             if (embeddings.Length == 0 || embeddings[0].Length == 0)
                 return StatusCode(500, "Query embedding generation failed.");
 
             var queryEmbedding = embeddings[0];
 
-            timings["QuestionEmbedding"] =
-                timer.Elapsed.TotalMilliseconds;
-
-            // 2. Retrieve relevant chunks from Qdrant
+            // 3. Vector search
             timer.Restart();
-        
+
             var relevantChunks =
                 await _qdrantService.SearchSimilarChunksAsync(
                     queryEmbedding,
@@ -482,7 +485,41 @@ namespace DocumentRAG.Controllers
             timings["QdrantSearch"] =
                 timer.Elapsed.TotalMilliseconds;
 
-            // 3. Apply similarity threshold
+            // 4. Keyword search
+            timer.Restart();
+
+            var keywordChunks =
+                await _qdrantService.SearchKeywordChunksAsync(
+                    request.Question,
+                    topK: 3,
+                    documentId: request.DocumentId);
+
+            timings["KeywordSearch"] =
+                timer.Elapsed.TotalMilliseconds;
+
+            _logger.LogInformation(
+                "Vector search returned {VectorCount} chunks. Keyword search returned {KeywordCount} chunks.",
+                relevantChunks.Count,
+                keywordChunks.Count);
+
+            _logger.LogInformation(
+                "Vector chunks: {@Chunks}",
+                relevantChunks.Select(x => new
+                {
+                    x.FileName,
+                    x.ChunkIndex,
+                    x.Score
+                }));
+
+            _logger.LogInformation(
+                "Keyword chunks: {@Chunks}",
+                keywordChunks.Select(x => new
+                {
+                    x.FileName,
+                    x.ChunkIndex
+                }));
+
+            // 5. Apply similarity threshold to vector results
             timer.Restart();
 
             const float minimumScore = 0.50f;
@@ -494,7 +531,11 @@ namespace DocumentRAG.Controllers
             timings["SimilarityFiltering"] =
                 timer.Elapsed.TotalMilliseconds;
 
-            // 4. Return fallback if no relevant chunks are found
+            _logger.LogInformation(
+                "Chunks after threshold filtering: {Count}",
+                relevantChunks.Count);
+
+            // 6. Return fallback if no relevant chunks are found
             if (relevantChunks.Count == 0)
             {
                 totalTimer.Stop();
@@ -515,7 +556,7 @@ namespace DocumentRAG.Controllers
                 });
             }
 
-            // 5. Generate answer using retrieved context
+            // 7. Generate answer using retrieved context
             timer.Restart();
 
             var answer =
@@ -526,7 +567,7 @@ namespace DocumentRAG.Controllers
             timings["LlmGeneration"] =
                 timer.Elapsed.TotalMilliseconds;
 
-            // 6. Return answer and source information
+            // 8. Return answer and source information
             totalTimer.Stop();
 
             timings["Total"] =
@@ -549,6 +590,7 @@ namespace DocumentRAG.Controllers
                 Timings = timings
             });
         }
+
         [HttpPost("ocr-pdf-test")]
         public async Task<IActionResult> TestPdfOcr(IFormFile file)
         {

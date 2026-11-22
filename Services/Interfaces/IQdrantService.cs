@@ -21,5 +21,10 @@ namespace DocumentRAG.Services.Interfaces
 
         Task DeleteDocumentChunksAsync(Guid documentId);
         Task<Guid?> GetDocumentIdByFileNameAsync(string fileName);
+
+          Task<List<RetrievedChunk>> SearchKeywordChunksAsync(
+ string question,
+ int topK = 3,
+ Guid? documentId = null);
     }
 }

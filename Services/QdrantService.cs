@@ -1,4 +1,5 @@
 ﻿using System.Net.Http.Json;
+using System.Text.Json;
 using DocumentRAG.Models;
 using DocumentRAG.Services.Interfaces;
 
@@ -235,6 +236,113 @@ public class QdrantService : IQdrantService
             request);
 
         response.EnsureSuccessStatusCode();
+    }
+
+
+    public async Task<List<RetrievedChunk>> SearchKeywordChunksAsync(
+        string question,
+        int topK = 3,
+        Guid? documentId = null)
+    {
+        // Remove common words that don't help keyword search.
+        var stopWords = new HashSet<string>
+    {
+        "what", "are", "the", "for", "is",
+        "a", "an", "of", "to", "in",
+        "how", "do", "does", "should",
+        "can", "when", "who", "and"
+    };
+
+        // Extract meaningful individual keywords.
+        var searchTerms = question
+            .ToLowerInvariant()
+            .Split(
+                new[] { ' ', '\t', '\r', '\n', '.', ',', '?', '!' },
+                StringSplitOptions.RemoveEmptyEntries)
+            .Where(term => !stopWords.Contains(term))
+            .Distinct()
+            .ToList();
+
+        if (searchTerms.Count == 0)
+            return new List<RetrievedChunk>();
+
+        // Each keyword is an alternative match.
+        var shouldConditions = searchTerms
+            .Select(term => (object)new
+            {
+                key = "text",
+                match = new { text = term }
+            })
+            .ToList();
+
+        var mustConditions = new List<object>();
+
+        // Apply document filter only when a document is selected.
+        if (documentId.HasValue)
+        {
+            mustConditions.Add(new
+            {
+                key = "documentId",
+                match = new
+                {
+                    value = documentId.Value.ToString()
+                }
+            });
+        }
+
+        var request = new
+        {
+            filter = new
+            {
+                must = mustConditions,
+                should = shouldConditions
+            },
+            limit = topK,
+            with_payload = true,
+            with_vector = false
+        };
+
+        var response = await _httpClient.PostAsJsonAsync(
+            "collections/documents/points/scroll",
+            request);
+
+        response.EnsureSuccessStatusCode();
+
+        var result = await response.Content
+            .ReadFromJsonAsync<JsonElement>();
+
+        var points = result
+            .GetProperty("result")
+            .GetProperty("points");
+
+        var chunks = new List<RetrievedChunk>();
+
+        foreach (var point in points.EnumerateArray())
+        {
+            var payload = point.GetProperty("payload");
+
+            chunks.Add(new RetrievedChunk
+            {
+                DocumentId = Guid.Parse(
+                    payload.GetProperty("documentId").GetString()!),
+
+                DocumentHash = payload
+                    .GetProperty("documentHash").GetString()!,
+
+                FileName = payload
+                    .GetProperty("fileName").GetString()!,
+
+                ChunkIndex = payload
+                    .GetProperty("chunkIndex").GetInt32(),
+
+                Text = payload
+                    .GetProperty("text").GetString()!,
+
+                Score = 0
+            });
+        }
+
+        return chunks;
     }
 
     private class ScrollResponse

@@ -78,29 +78,35 @@ public class OllamaChatService : IChatCompletionService
         {
             model = "llama3.2:1b",
             messages = new[]
-            {
-            new
-            {
-                role = "user",
-                content = prompt
-            }
-        },
-            format = "json",
+        {
+        new
+        {
+            role = "user",
+            content = prompt
+        }
+         },
             stream = false,
             options = new
             {
-                temperature = 0.1
+                temperature = 0.1,
+                num_predict = 100
             }
         };
+
+        Console.WriteLine("Ollama completion: request started");
 
         var response = await _httpClient.PostAsJsonAsync(
             "api/chat",
             request);
 
+        Console.WriteLine("Ollama completion: response received");
+
         response.EnsureSuccessStatusCode();
 
         var result = await response.Content
             .ReadFromJsonAsync<OllamaChatResponse>();
+
+        Console.WriteLine("Ollama completion: result generated");
 
         return result?.Message?.Content
             ?? string.Empty;
