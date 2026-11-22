@@ -1,3 +1,173 @@
+Don't worry. **I found your earlier GenAI syllabus in our previous learning conversations. Your entire roadmap is not lost.** I also have the Copilot audit you pasted, so we can combine both and reconstruct your master syllabus.
+
+Your original roadmap had **9 major stages**, not just the 7 stages in the recent Copilot report.
+
+# **Recovered Master GenAI Learning Syllabus**
+
+**Stage 1 — LLM Fundamentals**
+
+Completed / Practiced
+
+- AI and Generative AI
+- LLM architecture and working concepts
+- Tokens and context windows
+- Temperature and inference
+- Prompt engineering
+- Hallucinations
+- Local LLMs using Ollama
+- Llama 3.2 1B
+
+**Stage 2 — Embeddings and Vector Databases**
+
+Practiced
+
+- Embedding models
+- Vector dimensions
+- Cosine similarity
+- all-MiniLM embeddings
+- Qdrant
+- Vector storage and retrieval
+- Metadata filtering
+
+**Stage 3 — RAG Architecture**
+
+Implemented
+
+- Document ingestion
+- PDF extraction using PdfPig
+- OCR using Tesseract and PDFtoImage
+- Scanned PDF and image processing
+- Text chunking
+- Overlapping chunks
+- Embedding generation
+- Qdrant integration
+- Retrieval and context construction
+- LLM answer generation
+- Source attribution
+
+**Stage 4 — Advanced RAG**
+
+In progress
+
+- Semantic search
+- Keyword search
+- Hybrid search
+- Reciprocal Rank Fusion
+- Query rewriting
+- Reranking
+- Metadata filtering
+- Parent-child chunking
+- Parent-context retrieval
+- Multi-query retrieval
+- Retrieval optimization
+
+**Stage 5 — RAG Evaluation**
+
+In progress
+
+- Top-K evaluation
+- Precision\@K
+- Recall\@K
+- Context precision and recall
+- Faithfulness evaluation
+- Answer relevance evaluation
+- LLM-as-a-Judge
+- Failure analysis
+- Aggregate evaluation reports
+- Retrieval strategy comparisons
+- Evaluation regression tests
+
+**Stage 6 — Semantic Kernel and AI Frameworks**
+
+Previously practiced
+
+- Semantic Kernel fundamentals
+- Kernel and plugins
+- Native functions
+- Prompt functions
+- Function calling
+- CricketPlugin implementation
+- .NET dependency injection integration
+- LangChain concepts
+- LangGraph concepts
+
+Semantic Kernel and CricketPlugin were previously practiced in your Cricket AI Assistant. They are not necessarily implemented in the current DocumentRAG repository.
+
+**Stage 7 — AI Agents**
+
+Upcoming
+
+- Agent fundamentals
+- ReAct architecture
+- Planning and reasoning
+- Tool calling
+- Agent memory
+- Autonomous workflows
+- Agentic RAG
+- Multi-agent systems
+- Microsoft Agent Framework
+
+**Stage 8 — Model Context Protocol (MCP)**
+
+Upcoming
+
+- MCP architecture
+- MCP servers
+- MCP clients
+- Tools and resources
+- Prompts
+- MCP integration with .NET
+- Connecting AI agents to external systems
+
+**Stage 9 — Production GenAI and Cloud AI**
+
+Upcoming
+
+- Azure OpenAI
+- Azure AI Foundry
+- Azure AI Search
+- Production deployment
+- Authentication and authorization
+- AI security and guardrails
+- Monitoring and observability
+- Token and cost optimization
+- Caching and rate limiting
+- Performance and scalability
+
+## **Your learning method**
+
+I also recovered how we planned to learn each topic. We should continue using this format:
+
+1. Simple explanation — what it is and why it matters.
+2. Architecture diagram — how the components work together.
+3. Real-world example.
+4. Practical C# / .NET implementation.
+5. Testing the implementation.
+6. Interview questions and answers.
+7. Copyable learning notes.
+
+## **Where we actually stopped**
+
+Previously practiced
+
+**GenAI fundamentals, embeddings, Qdrant, RAG fundamentals, Semantic Kernel and function calling.**
+
+Current learning stage
+
+**Stage 4 and Stage 5 — Advanced RAG and RAG Evaluation.**
+
+Latest work:
+
+- Parent-child chunking implemented.
+- Parent-context retrieval implemented.
+- Child-only versus parent-context comparison completed for test case 6.
+- Both approaches passed faithfulness and answer relevance evaluation.
+- Aggregate parent evaluation metrics still need completing.
+
+**This is the roadmap I recommend we preserve as your master syllabus going forward.** We will not restart from the beginning or repeat concepts you have already learned.
+
+Your next lesson remains the completion of parent-child RAG evaluation.&#x20;
+
 # DocumentRAG
 
 This repository contains a .NET 9 ASP.NET Core Web API that demonstrates a local document RAG pipeline built around PDF extraction, OCR, text chunking, Ollama embeddings, Qdrant vector search, and chat-based answer generation.
@@ -877,7 +1047,11 @@ return await Task.FromResult(string.Empty);
 
 This means the PDF extraction path silently drops the readable text it collected from each page. That is why the upload controller falls back to OCR when the extracted text is empty. This should be fixed before relying on the PDF extraction path for production workloads.
 
-## 37. Mermaid Sequence Diagram: Full Upload Flow
+## 37. Generative AI Learning Progress Audit
+
+A comprehensive repository audit is available for the implemented GenAI/RAG features, evaluation pipeline, in-progress capabilities, and pending production/framework topics. The audit distinguishes integrated source-code implementation from functionality with recorded test evidence.
+
+## 38. Mermaid Sequence Diagram: Full Upload Flow
 
 ```mermaid
 sequenceDiagram
@@ -937,7 +1111,7 @@ sequenceDiagram
     end
 ```
 
-## 38. Mermaid Sequence Diagram: Full Search Flow
+## 39. Mermaid Sequence Diagram: Full Search Flow
 
 ```mermaid
 sequenceDiagram
@@ -968,7 +1142,7 @@ sequenceDiagram
     end
 ```
 
-## 39. Mermaid Diagram: End-to-End RAG Workflow
+## 40. Mermaid Diagram: End-to-End RAG Workflow
 
 ```mermaid
 flowchart TD
@@ -996,7 +1170,7 @@ flowchart TD
     V --> W["Answer with source metadata"]
 ```
 
-## 40. Summary
+## 41. Summary
 
 DocumentRAG is a compact local RAG application built in ASP.NET Core with Ollama and Qdrant. It demonstrates the full loop of document ingestion, OCR fallback, chunking, embedding generation, semantic retrieval, and grounded answer generation.
 
