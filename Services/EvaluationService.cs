@@ -1,7 +1,8 @@
 ﻿
-using System.Text.Json;
+using DocumentRAG.Models;
 using DocumentRAG.Models.Evaluation;
 using DocumentRAG.Services.Interfaces;
+using System.Text.Json;
 
 namespace DocumentRAG.Services;
 
@@ -77,7 +78,7 @@ public class EvaluationService : IEvaluationService
                 throw new InvalidOperationException(
                     $"Embedding generation failed for test case {testCase.Id}.");
 
-            // Step 2: Retrieve more candidate chunks from Qdrant
+            // Step 2: Retrieve candidate child chunks from Qdrant
             var candidateK = Math.Max(request.TopK * 3, request.TopK);
 
             var retrievedChunks =
@@ -88,6 +89,7 @@ public class EvaluationService : IEvaluationService
             Console.WriteLine(
                 $"TestCase: {testCase.Id} | Qdrant candidates: {retrievedChunks.Count}");
 
+            // Step 3: Rerank retrieved child chunks
             var rerankedChunks =
                 await _rerankingService.RerankAsync(
                     testCase.Question,
@@ -97,31 +99,101 @@ public class EvaluationService : IEvaluationService
             Console.WriteLine(
                 $"TestCase: {testCase.Id} | Reranked chunks: {rerankedChunks.Count}");
 
-            // Step 4: Generate answer using reranked chunks
+            // ==========================================
+            // CHILD-ONLY BASELINE EVALUATION
+            // ==========================================
+
+            // Step 4: Generate answer using child chunks
             var generatedAnswer =
                 await _chatCompletionService.GenerateAnswerAsync(
                     testCase.Question,
                     rerankedChunks);
 
-            // Step 5: Prepare context from reranked chunks
+            // Step 5: Prepare child context
             var contextText = string.Join(
                 "\n\n",
                 rerankedChunks.Select(x => x.Text));
 
-            // Step 6: Evaluate faithfulness
+            // Step 6: Evaluate child-only faithfulness
             var faithfulnessResult =
                 await _faithfulnessEvaluationService.EvaluateAsync(
                     testCase.Question,
                     contextText,
                     generatedAnswer);
 
-            // Step 7: Evaluate answer relevance
+            // Step 7: Evaluate child-only answer relevance
             var answerRelevanceResult =
                 await _answerRelevanceEvaluationService.EvaluateAsync(
                     testCase.Question,
                     generatedAnswer);
 
-            // Step 8: Calculate retrieval metrics on reranked results
+            // ==========================================
+            // PARENT-CONTEXT EVALUATION
+            // ==========================================
+
+            // Step 8: Group retrieved children by ParentId
+            var parentChunks = rerankedChunks
+                .Where(x => x.ParentId != Guid.Empty &&
+                            !string.IsNullOrWhiteSpace(x.ParentText))
+                .GroupBy(x => x.ParentId)
+                .Select(group =>
+                {
+                    var first = group.First();
+
+                    return new RetrievedChunk
+                    {
+                        DocumentId = first.DocumentId,
+                        DocumentHash = first.DocumentHash,
+                        FileName = first.FileName,
+                        ChunkIndex = first.ParentChunkIndex,
+                        ParentId = first.ParentId,
+                        ParentChunkIndex = first.ParentChunkIndex,
+                        ParentText = first.ParentText,
+                        Text = first.ParentText,
+                        Score = group.Max(x => x.Score)
+                    };
+                })
+                .ToList();
+
+            if (parentChunks.Count == 0)
+            {
+                throw new InvalidOperationException(
+                    $"No valid parent chunks found for test case {testCase.Id}.");
+            }
+
+            Console.WriteLine(
+                $"TestCase: {testCase.Id} | Child chunks: {rerankedChunks.Count} | Parent chunks: {parentChunks.Count}");
+
+            // Step 9: Generate answer using parent context
+            var parentGeneratedAnswer =
+                await _chatCompletionService.GenerateAnswerAsync(
+                    testCase.Question,
+                    parentChunks);
+
+            // Step 10: Prepare parent context
+            var parentContextText = string.Join(
+                "\n\n",
+                parentChunks.Select(x => x.Text));
+
+            // Step 11: Evaluate parent-context faithfulness
+            var parentFaithfulnessResult =
+                await _faithfulnessEvaluationService.EvaluateAsync(
+                    testCase.Question,
+                    parentContextText,
+                    parentGeneratedAnswer);
+
+            // Step 12: Evaluate parent-context answer relevance
+            var parentAnswerRelevanceResult =
+                await _answerRelevanceEvaluationService.EvaluateAsync(
+                    testCase.Question,
+                    parentGeneratedAnswer);
+
+            // ==========================================
+            // RETRIEVAL METRICS
+            // ==========================================
+
+            // Step 13: Calculate retrieval metrics
+            // Both strategies use the same retrieved child chunks.
             var precision =
                 _retrievalEvaluationService.CalculatePrecisionAtK(
                     rerankedChunks,
@@ -134,7 +206,11 @@ public class EvaluationService : IEvaluationService
                     testCase.ExpectedSourceFile,
                     testCase.ExpectedChunkIndexes);
 
-            // Step 9: Create individual evaluation result
+            // ==========================================
+            // CREATE EVALUATION RESULT
+            // ==========================================
+
+            // Step 14: Create individual evaluation result
             var evaluationResult = new EvaluationResult
             {
                 TestCaseId = testCase.Id,
@@ -147,23 +223,35 @@ public class EvaluationService : IEvaluationService
                 PrecisionAtK = precision,
                 RecallAtK = recall,
                 RetrievedChunks = rerankedChunks,
-                GeneratedAnswer = generatedAnswer,
 
+                // Child-only baseline results
+                GeneratedAnswer = generatedAnswer,
                 IsFaithful = faithfulnessResult.IsFaithful,
                 FaithfulnessReason = faithfulnessResult.Reason,
-
                 IsAnswerRelevant = answerRelevanceResult.IsRelevant,
-                AnswerRelevanceReason = answerRelevanceResult.Reason
+                AnswerRelevanceReason = answerRelevanceResult.Reason,
+
+                // Parent-context results
+                ParentGeneratedAnswer = parentGeneratedAnswer,
+                ParentIsFaithful = parentFaithfulnessResult.IsFaithful,
+                ParentFaithfulnessReason = parentFaithfulnessResult.Reason,
+                ParentIsAnswerRelevant = parentAnswerRelevanceResult.IsRelevant,
+                ParentAnswerRelevanceReason = parentAnswerRelevanceResult.Reason
             };
 
-            // Step 10: Perform automatic failure analysis
+            // Step 15: Perform automatic failure analysis
+            // Existing failure analysis remains based on child-only results.
             evaluationResult.FailureAnalysis =
                 _failureAnalyzer.Analyze(evaluationResult);
 
             results.Add(evaluationResult);
         }
 
-        // Step 11: Aggregate individual evaluation results
+        // ==========================================
+        // AGGREGATE EVALUATION REPORT
+        // ==========================================
+
+        // Step 16: Aggregate individual evaluation results
         var report = new AggregateEvaluationReport
         {
             TotalTestCases = results.Count,
@@ -181,13 +269,16 @@ public class EvaluationService : IEvaluationService
             FailureCaseCount = results.Count(
                 x => x.FailureAnalysis.HasFailure),
 
-            FaithfulnessEvaluatedCount = results.Count(x => x.IsFaithful.HasValue),
+            FaithfulnessEvaluatedCount = results.Count(
+                x => x.IsFaithful.HasValue),
 
-            FaithfulAnswerCount = results.Count(x => x.IsFaithful == true),
+            FaithfulAnswerCount = results.Count(
+                x => x.IsFaithful == true),
 
             FaithfulnessRate = results.Any(x => x.IsFaithful.HasValue)
                 ? results.Count(x => x.IsFaithful == true) * 100.0 /
-                 results.Count(x => x.IsFaithful.HasValue): 0,
+                  results.Count(x => x.IsFaithful.HasValue)
+                : 0,
 
             AnswerRelevanceRate = results.Count > 0
                 ? results.Count(x => x.IsAnswerRelevant) * 100.0 / results.Count
