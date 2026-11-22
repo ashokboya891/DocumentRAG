@@ -6,7 +6,10 @@ namespace DocumentRAG.Services;
 
 public class TextChunker : ITextChunker
 {
-    private const int ChunkSize = 200;
+    private const int ParentChunkSize = 800;
+
+    private const int ChildChunkSize = 200;
+
     private const int OverlapSize = 40;
 
     public List<DocumentChunk> ChunkText(string text)
@@ -20,31 +23,56 @@ public class TextChunker : ITextChunker
             (char[]?)null,
             StringSplitOptions.RemoveEmptyEntries);
 
-        int startIndex = 0;
-        int chunkIndex = 0;
+        int parentStartIndex = 0;
+        int parentChunkIndex = 0;
+        int childChunkIndex = 0;
 
-        while (startIndex < words.Length)
+        while (parentStartIndex < words.Length)
         {
-            var currentWords = words
-                .Skip(startIndex)
-                .Take(ChunkSize)
+            var parentWords = words
+                .Skip(parentStartIndex)
+                .Take(ParentChunkSize)
                 .ToArray();
 
-            chunks.Add(new DocumentChunk
+            string parentText = string.Join(" ", parentWords);
+
+            Guid parentId = Guid.NewGuid();
+
+            int childStartIndex = 0;
+
+            while (childStartIndex < parentWords.Length)
             {
-                ChunkIndex = chunkIndex,
-                Text = string.Join(" ", currentWords),
-                WordCount = currentWords.Length
-            });
+                var childWords = parentWords
+                    .Skip(childStartIndex)
+                    .Take(ChildChunkSize)
+                    .ToArray();
 
-            chunkIndex++;
+                chunks.Add(new DocumentChunk
+                {
+                    ChunkIndex = childChunkIndex,
 
-            // Stop if this chunk contains the remaining words.
-            if (startIndex + currentWords.Length >= words.Length)
-                break;
+                    ParentId = parentId,
 
-            // Move forward by 160 words.
-            startIndex += ChunkSize - OverlapSize;
+                    ParentChunkIndex = parentChunkIndex,
+
+                    Text = string.Join(" ", childWords),
+
+                    WordCount = childWords.Length,
+
+                    ParentText = parentText
+                });
+
+                childChunkIndex++;
+
+                if (childStartIndex + childWords.Length >= parentWords.Length)
+                    break;
+
+                childStartIndex += ChildChunkSize - OverlapSize;
+            }
+
+            parentStartIndex += ParentChunkSize;
+
+            parentChunkIndex++;
         }
 
         return chunks;

@@ -11,10 +11,11 @@ namespace DocumentRAG.Services
     {
         private const int RankConstant = 60;
 
+        
         public List<RetrievedChunk> CombineResults(
-            List<RetrievedChunk> vectorResults,
-            List<RetrievedChunk> keywordResults,
-            int topK = 3)
+    List<RetrievedChunk> vectorResults,
+    List<RetrievedChunk> keywordResults,
+    int topK = 3)
         {
             var scores = new Dictionary<string, (RetrievedChunk Chunk, double Score)>();
 
@@ -32,10 +33,16 @@ namespace DocumentRAG.Services
                     ChunkIndex = x.Chunk.ChunkIndex,
                     Text = x.Chunk.Text,
                     Score = (float)x.Score,
-                    RerankScore = x.Chunk.RerankScore
+                    RerankScore = x.Chunk.RerankScore,
+
+                    // Preserve parent information
+                    ParentId = x.Chunk.ParentId,
+                    ParentChunkIndex = x.Chunk.ParentChunkIndex,
+                    ParentText = x.Chunk.ParentText
                 })
                 .ToList();
         }
+
 
         private static void AddRankedResults(
             List<RetrievedChunk> results,

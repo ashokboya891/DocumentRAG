@@ -18,6 +18,20 @@ public class OllamaChatService : IChatCompletionService
         string question,
         List<RetrievedChunk> context)
     {
+        Console.WriteLine("========== PARENT CONTEXT SENT TO OLLAMA ==========");
+
+        foreach (var chunk in context)
+        {
+            Console.WriteLine($"File: {chunk.FileName}");
+            Console.WriteLine($"Parent Chunk Index: {chunk.ParentChunkIndex}");
+            Console.WriteLine($"Parent ID: {chunk.ParentId}");
+            Console.WriteLine($"Context Length: {chunk.Text.Length}");
+            Console.WriteLine($"Context: {chunk.Text}");
+            Console.WriteLine("----------------------------------------");
+        }
+
+        Console.WriteLine("====================================================");
+
         var contextText = string.Join(
             "\n\n",
             context.Select((chunk, index) =>

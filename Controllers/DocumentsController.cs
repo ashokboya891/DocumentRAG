@@ -241,11 +241,11 @@ namespace DocumentRAG.Controllers
             var documentId = Guid.NewGuid();
 
             await _qdrantService.StoreChunksAsync(
-                documentId,
-                documentHash,
-                file.FileName,
-                texts,
-                embeddings);
+      documentId,
+      documentHash,
+      file.FileName,
+      chunks,
+      embeddings);
 
             timings["QdrantStorage"] =
                 timer.Elapsed.TotalMilliseconds;
@@ -433,32 +433,55 @@ namespace DocumentRAG.Controllers
                 });
             }
 
-            // 8. Generate answer using hybrid retrieved context
+            // 8. Select unique parent chunks
+            timer.Restart();
+
+            var parentChunks = relevantChunks
+                .GroupBy(chunk => chunk.ParentId)
+                .Select(group =>
+                {
+                    var chunk = group.First();
+
+                    return new RetrievedChunk
+                    {
+                        DocumentId = chunk.DocumentId,
+                        DocumentHash = chunk.DocumentHash,
+                        FileName = chunk.FileName,
+                        ChunkIndex = chunk.ParentChunkIndex,
+                        ParentId = chunk.ParentId,
+                        ParentChunkIndex = chunk.ParentChunkIndex,
+                        ParentText = chunk.ParentText,
+                        Text = chunk.ParentText,
+                        Score = group.Max(x => x.Score)
+                    };
+                })
+                .ToList();
+
+            timings["ParentContextSelection"] =
+                timer.Elapsed.TotalMilliseconds;
+
+            _logger.LogInformation(
+                "Hybrid retrieved {ChildCount} child chunks and selected {ParentCount} unique parent chunks.",
+                relevantChunks.Count,
+                parentChunks.Count);
+
+            // 9. Generate answer using parent context
             timer.Restart();
 
             var answer =
                 await _chatCompletionService.GenerateAnswerAsync(
                     request.Question,
-                    relevantChunks);
+                    parentChunks);
 
             timings["LlmGeneration"] =
                 timer.Elapsed.TotalMilliseconds;
 
-            // 9. Return answer and source information
-            totalTimer.Stop();
-
-            timings["Total"] =
-                totalTimer.Elapsed.TotalMilliseconds;
-
-            _logger.LogInformation(
-                "Search timings: {@Timings}",
-                timings);
 
             return Ok(new
             {
                 Question = request.Question,
                 Answer = answer,
-                Sources = relevantChunks.Select(chunk => new
+                Sources = parentChunks.Select(chunk => new
                 {
                     chunk.FileName,
                     chunk.ChunkIndex,

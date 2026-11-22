@@ -7,4 +7,10 @@ public class DocumentChunk
     public string Text { get; set; } = string.Empty;
 
     public int WordCount { get; set; }
+
+    public Guid ParentId { get; set; }
+
+    public int ParentChunkIndex { get; set; }
+
+    public string ParentText { get; set; } = string.Empty;
 }

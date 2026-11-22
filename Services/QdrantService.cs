@@ -45,6 +45,7 @@ public class QdrantService : IQdrantService
 
 
 
+
     public async Task<List<RetrievedChunk>> SearchSimilarChunksAsync(
         float[] queryEmbedding,
         int topK = 3,
@@ -52,7 +53,7 @@ public class QdrantService : IQdrantService
     {
         object? filter = null;
 
-        // Apply document filter only when documentId is provided.
+        // 1. Apply document filter only when documentId is provided
         if (documentId.HasValue)
         {
             filter = new
@@ -71,6 +72,7 @@ public class QdrantService : IQdrantService
             };
         }
 
+        // 2. Create Qdrant search request
         var request = new
         {
             vector = queryEmbedding,
@@ -80,6 +82,7 @@ public class QdrantService : IQdrantService
             with_vector = false
         };
 
+        // 3. Execute vector search
         var response = await _httpClient.PostAsJsonAsync(
             "collections/documents/points/search",
             request);
@@ -98,6 +101,9 @@ public class QdrantService : IQdrantService
         Console.WriteLine(
             $"Minimum similarity threshold: {MinimumSimilarityScore}");
 
+        var filteredChunks = new List<RetrievedChunk>();
+
+        // 4. Process Qdrant results
         foreach (var point in result.Result)
         {
             Console.WriteLine(
@@ -105,23 +111,42 @@ public class QdrantService : IQdrantService
                 $"Chunk: {point.Payload.ChunkIndex}, " +
                 $"Score: {point.Score}, " +
                 $"Passed: {point.Score >= MinimumSimilarityScore}");
-        }
 
-        var filteredChunks = result.Result
-            .Where(point => point.Score >= MinimumSimilarityScore)
-            .Select(point => new RetrievedChunk
+            // 5. Apply similarity threshold
+            if (point.Score < MinimumSimilarityScore)
+                continue;
+
+            // 6. Validate parent metadata
+            if (!Guid.TryParse(point.Payload.ParentId, out var parentId) ||
+                string.IsNullOrWhiteSpace(point.Payload.ParentText))
+            {
+                Console.WriteLine(
+                    $"Skipping legacy vector result. " +
+                    $"File: {point.Payload.FileName}, " +
+                    $"Chunk: {point.Payload.ChunkIndex}");
+
+                continue;
+            }
+
+            // 7. Create retrieved chunk
+            filteredChunks.Add(new RetrievedChunk
             {
                 DocumentId = Guid.Parse(point.Payload.DocumentId),
                 DocumentHash = point.Payload.DocumentHash,
                 FileName = point.Payload.FileName,
                 ChunkIndex = point.Payload.ChunkIndex,
                 Text = point.Payload.Text,
-                Score = point.Score
-            })
-            .ToList();
+                Score = point.Score,
+
+                // Parent information
+                ParentId = parentId,
+                ParentChunkIndex = point.Payload.ParentChunkIndex,
+                ParentText = point.Payload.ParentText
+            });
+        }
 
         Console.WriteLine(
-            $"Chunks after threshold filtering: {filteredChunks.Count}");
+            $"Chunks after threshold and parent metadata filtering: {filteredChunks.Count}");
 
         return filteredChunks;
     }
@@ -204,11 +229,12 @@ public class QdrantService : IQdrantService
     }
 
 
+
     public async Task StoreChunksAsync(
         Guid documentId,
         string documentHash,
         string fileName,
-        List<string> chunks,
+        List<DocumentChunk> chunks,
         float[][] embeddings)
     {
         if (chunks.Count != embeddings.Length)
@@ -218,14 +244,24 @@ public class QdrantService : IQdrantService
         var points = chunks.Select((chunk, index) => new
         {
             id = Guid.NewGuid(),
+
+            // Embedding is generated from child text only.
             vector = embeddings[index],
+
             payload = new
             {
                 documentId = documentId.ToString(),
                 documentHash,
                 fileName,
-                chunkIndex = index,
-                text = chunk
+
+                // Child information
+                chunkIndex = chunk.ChunkIndex,
+                text = chunk.Text,
+
+                // Parent information
+                parentId = chunk.ParentId.ToString(),
+                parentChunkIndex = chunk.ParentChunkIndex,
+                parentText = chunk.ParentText
             }
         }).ToArray();
 
@@ -237,6 +273,7 @@ public class QdrantService : IQdrantService
 
         response.EnsureSuccessStatusCode();
     }
+
 
 
 
@@ -319,10 +356,21 @@ public class QdrantService : IQdrantService
 
         var chunks = new List<RetrievedChunk>();
 
-        // 6. Calculate keyword match count for every chunk
+        // 6. Process every matching chunk
         foreach (var point in points.EnumerateArray())
         {
             var payload = point.GetProperty("payload");
+
+            // Skip legacy chunks without parent metadata
+            if (!payload.TryGetProperty("parentId", out var parentIdElement) ||
+                !payload.TryGetProperty("parentChunkIndex", out var parentIndexElement) ||
+                !payload.TryGetProperty("parentText", out var parentTextElement))
+            {
+                Console.WriteLine(
+                    "Skipping legacy chunk without parent metadata.");
+
+                continue;
+            }
 
             var text = payload
                 .GetProperty("text")
@@ -333,6 +381,7 @@ public class QdrantService : IQdrantService
             var matchedTerms = searchTerms
                 .Count(term => lowerText.Contains(term));
 
+            // 7. Create retrieved chunk
             chunks.Add(new RetrievedChunk
             {
                 DocumentId = Guid.Parse(
@@ -349,19 +398,29 @@ public class QdrantService : IQdrantService
 
                 Text = text,
 
-                // Temporary keyword relevance score
-                Score = matchedTerms
+                Score = matchedTerms,
+
+                // Parent information
+                ParentId = Guid.Parse(parentIdElement.GetString()!),
+
+                ParentChunkIndex = parentIndexElement.GetInt32(),
+
+                ParentText = parentTextElement.GetString()!
             });
         }
 
-        // 7. Sort by keyword match count
+        // 8. Sort by keyword match count
         var rankedChunks = chunks
             .OrderByDescending(chunk => chunk.Score)
             .Take(topK)
             .ToList();
 
+        Console.WriteLine(
+            $"Keyword search returned {rankedChunks.Count} chunks.");
+
         return rankedChunks;
     }
+
 
     private class ScrollResponse
     {
@@ -405,5 +464,11 @@ public class QdrantService : IQdrantService
         public int ChunkIndex { get; set; }
 
         public string Text { get; set; } = string.Empty;
+
+        public string ParentId { get; set; } = string.Empty;
+
+        public int ParentChunkIndex { get; set; }
+
+        public string ParentText { get; set; } = string.Empty;
     }
 }

@@ -8,11 +8,11 @@ namespace DocumentRAG.Services.Interfaces
 
 
         Task StoreChunksAsync(
-            Guid documentId,
-            string documentHash,
-            string fileName,
-            List<string> chunks,
-            float[][] embeddings);
+      Guid documentId,
+      string documentHash,
+      string fileName,
+      List<DocumentChunk> chunks,
+      float[][] embeddings);
 
         Task<List<RetrievedChunk>> SearchSimilarChunksAsync(
       float[] queryEmbedding,
@@ -23,8 +23,8 @@ namespace DocumentRAG.Services.Interfaces
         Task<Guid?> GetDocumentIdByFileNameAsync(string fileName);
 
           Task<List<RetrievedChunk>> SearchKeywordChunksAsync(
- string question,
- int topK = 3,
- Guid? documentId = null);
+                string question,
+                 int topK = 3,
+                Guid? documentId = null);
     }
 }
