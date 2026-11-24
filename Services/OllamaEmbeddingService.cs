@@ -21,7 +21,7 @@ public class OllamaEmbeddingService : IEmbeddingService
 
         var request = new
         {
-            model = "all-minilm",
+            model = "all-minilm:latest",
             input = texts
         };
 

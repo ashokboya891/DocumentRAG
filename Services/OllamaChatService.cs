@@ -60,7 +60,7 @@ public class OllamaChatService : IChatCompletionService
 
         var request = new
         {
-            model = "llama3.2:1b",
+            model = "gemma3:4b",
             messages = new[]
             {
                 new
@@ -115,8 +115,17 @@ public class OllamaChatService : IChatCompletionService
 
         Console.WriteLine("Ollama completion: response received");
 
-        response.EnsureSuccessStatusCode();
+        if (!response.IsSuccessStatusCode)
+        {
+            var errorBody = await response.Content.ReadAsStringAsync();
 
+            Console.WriteLine($"Ollama URL: {response.RequestMessage?.RequestUri}");
+            Console.WriteLine($"HTTP Status: {(int)response.StatusCode}");
+            Console.WriteLine($"Error Response: {errorBody}");
+
+            throw new HttpRequestException(
+                $"Ollama request failed: {(int)response.StatusCode} - {errorBody}");
+        }
         var result = await response.Content
             .ReadFromJsonAsync<OllamaChatResponse>();
 
