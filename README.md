@@ -2,6 +2,9 @@ Don't worry. **I found your earlier GenAI syllabus in our previous learning conv
 
 Your original roadmap had **9 major stages**, not just the 7 stages in the recent Copilot report.
 
+
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+
 # **Recovered Master GenAI Learning Syllabus**
 
 **Stage 1 — LLM Fundamentals**

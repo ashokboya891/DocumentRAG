@@ -17,6 +17,7 @@ public class EvaluationService : IEvaluationService
     private readonly IAnswerRelevanceEvaluationService _answerRelevanceEvaluationService;
     private readonly EvaluationFailureAnalyzer _failureAnalyzer;
     private readonly IRerankingService _rerankingService;
+    private readonly ICrossEncoderService _crossEncoderService;
 
     public EvaluationService(
         IEmbeddingService embeddingService,
@@ -27,7 +28,8 @@ public class EvaluationService : IEvaluationService
         IFaithfulnessEvaluationService faithfulnessEvaluationService,
         IAnswerRelevanceEvaluationService answerRelevanceEvaluationService,
         EvaluationFailureAnalyzer failureAnalyzer,
-        IRerankingService rerankingService)
+        IRerankingService rerankingService,
+        ICrossEncoderService crossEncoderService)
     {
         _embeddingService = embeddingService;
         _qdrantService = qdrantService;
@@ -38,11 +40,24 @@ public class EvaluationService : IEvaluationService
         _answerRelevanceEvaluationService = answerRelevanceEvaluationService;
         _failureAnalyzer = failureAnalyzer;
         _rerankingService = rerankingService;
+        _crossEncoderService = crossEncoderService;
     }
 
     public async Task<AggregateEvaluationReport> EvaluateAsync(
         EvaluationRequest request)
     {
+        if (request.TopK <= 0)
+        {
+            throw new ArgumentException(
+                "TopK must be greater than zero.");
+        }
+
+        if (string.IsNullOrWhiteSpace(request.RerankingMode))
+        {
+            throw new ArgumentException(
+                "RerankingMode cannot be empty.");
+        }
+
         var datasetPath = Path.Combine(
             _environment.ContentRootPath,
             "Evaluation",
@@ -75,8 +90,10 @@ public class EvaluationService : IEvaluationService
                     [testCase.Question]);
 
             if (embeddings.Length == 0 || embeddings[0].Length == 0)
+            {
                 throw new InvalidOperationException(
                     $"Embedding generation failed for test case {testCase.Id}.");
+            }
 
             // Step 2: Retrieve candidate child chunks from Qdrant
             var candidateK = Math.Max(request.TopK * 3, request.TopK);
@@ -89,30 +106,66 @@ public class EvaluationService : IEvaluationService
             Console.WriteLine(
                 $"TestCase: {testCase.Id} | Qdrant candidates: {retrievedChunks.Count}");
 
-            // Step 3: Rerank retrieved child chunks
-            var rerankedChunks =
-                await _rerankingService.RerankAsync(
-                    testCase.Question,
-                    retrievedChunks,
-                    request.TopK);
+            // Step 3: Select retrieval strategy
+            List<RetrievedChunk> selectedChunks;
+
+            switch (request.RerankingMode.Trim().ToUpperInvariant())
+            {
+                case "BASELINE":
+
+                    // Keep the original Qdrant retrieval order.
+                    // No reranking is performed.
+                    selectedChunks = retrievedChunks
+                        .Take(request.TopK)
+                        .ToList();
+
+                    break;
+
+                case "LLM":
+
+                    // Existing Gemma-based LLM reranking.
+                    selectedChunks =
+                        await _rerankingService.RerankAsync(
+                            testCase.Question,
+                            retrievedChunks,
+                            request.TopK);
+
+                    break;
+
+                case "CROSSENCODER":
+
+                    // Hugging Face Cross-Encoder through Python FastAPI.
+                    selectedChunks =
+                        await _crossEncoderService.RerankAsync(
+                            testCase.Question,
+                            retrievedChunks,
+                            request.TopK);
+
+                    break;
+
+                default:
+
+                    throw new ArgumentException(
+                        "Invalid RerankingMode. Supported values: Baseline, LLM, CrossEncoder.");
+            }
 
             Console.WriteLine(
-                $"TestCase: {testCase.Id} | Reranked chunks: {rerankedChunks.Count}");
+                $"TestCase: {testCase.Id} | Mode: {request.RerankingMode} | Selected chunks: {selectedChunks.Count}");
 
             // ==========================================
-            // CHILD-ONLY BASELINE EVALUATION
+            // CHILD-ONLY EVALUATION
             // ==========================================
 
-            // Step 4: Generate answer using child chunks
+            // Step 4: Generate answer using selected child chunks
             var generatedAnswer =
                 await _chatCompletionService.GenerateAnswerAsync(
                     testCase.Question,
-                    rerankedChunks);
+                    selectedChunks);
 
             // Step 5: Prepare child context
             var contextText = string.Join(
                 "\n\n",
-                rerankedChunks.Select(x => x.Text));
+                selectedChunks.Select(x => x.Text));
 
             // Step 6: Evaluate child-only faithfulness
             var faithfulnessResult =
@@ -131,8 +184,8 @@ public class EvaluationService : IEvaluationService
             // PARENT-CONTEXT EVALUATION
             // ==========================================
 
-            // Step 8: Group retrieved children by ParentId
-            var parentChunks = rerankedChunks
+            // Step 8: Group selected children by ParentId
+            var parentChunks = selectedChunks
                 .Where(x => x.ParentId != Guid.Empty &&
                             !string.IsNullOrWhiteSpace(x.ParentText))
                 .GroupBy(x => x.ParentId)
@@ -162,7 +215,7 @@ public class EvaluationService : IEvaluationService
             }
 
             Console.WriteLine(
-                $"TestCase: {testCase.Id} | Child chunks: {rerankedChunks.Count} | Parent chunks: {parentChunks.Count}");
+                $"TestCase: {testCase.Id} | Child chunks: {selectedChunks.Count} | Parent chunks: {parentChunks.Count}");
 
             // Step 9: Generate answer using parent context
             var parentGeneratedAnswer =
@@ -193,16 +246,15 @@ public class EvaluationService : IEvaluationService
             // ==========================================
 
             // Step 13: Calculate retrieval metrics
-            // Both strategies use the same retrieved child chunks.
             var precision =
                 _retrievalEvaluationService.CalculatePrecisionAtK(
-                    rerankedChunks,
+                    selectedChunks,
                     testCase.ExpectedSourceFile,
                     testCase.ExpectedChunkIndexes);
 
             var recall =
                 _retrievalEvaluationService.CalculateRecallAtK(
-                    rerankedChunks,
+                    selectedChunks,
                     testCase.ExpectedSourceFile,
                     testCase.ExpectedChunkIndexes);
 
@@ -216,15 +268,15 @@ public class EvaluationService : IEvaluationService
                 TestCaseId = testCase.Id,
                 Question = testCase.Question,
 
-                RetrievedChunkIndexes = rerankedChunks
+                RetrievedChunkIndexes = selectedChunks
                     .Select(x => x.ChunkIndex)
                     .ToList(),
 
                 PrecisionAtK = precision,
                 RecallAtK = recall,
-                RetrievedChunks = rerankedChunks,
+                RetrievedChunks = selectedChunks,
 
-                // Child-only baseline results
+                // Child-context results
                 GeneratedAnswer = generatedAnswer,
                 IsFaithful = faithfulnessResult.IsFaithful,
                 FaithfulnessReason = faithfulnessResult.Reason,
@@ -240,7 +292,6 @@ public class EvaluationService : IEvaluationService
             };
 
             // Step 15: Perform automatic failure analysis
-            // Existing failure analysis remains based on child-only results.
             evaluationResult.FailureAnalysis =
                 _failureAnalyzer.Analyze(evaluationResult);
 

@@ -9,12 +9,22 @@ try
 
     builder.Services.AddControllers();
 
-   builder.Services.AddScoped<IHybridSearchService, HybridSearchService>();
+    builder.Services.AddScoped<IRerankingService, RerankingService>();
+
+    builder.Services.AddHttpClient<ICrossEncoderService, CrossEncoderService>(
+    client =>
+    {
+        var baseUrl = builder.Configuration["CrossEncoder:BaseUrl"]
+            ?? "http://127.0.0.1:8000/";
+
+        client.BaseAddress = new Uri(baseUrl);
+        client.Timeout = TimeSpan.FromMinutes(2);
+    });
+
+
+    builder.Services.AddScoped<IHybridSearchService, HybridSearchService>();
 
     builder.Services.AddScoped<IQueryRewritingService,QueryRewritingService>();
-
-    // Register reranking service
-    builder.Services.AddScoped<IRerankingService, RerankingService>();
 
     // Register evaluation service
     builder.Services.AddScoped<IEvaluationService, EvaluationService>();
