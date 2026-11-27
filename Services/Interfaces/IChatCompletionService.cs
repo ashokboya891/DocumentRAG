@@ -4,9 +4,25 @@ namespace DocumentRAG.Services.Interfaces
 {
     public interface IChatCompletionService
     {
-        Task<string> GenerateAnswerAsync(string question, List<RetrievedChunk> context);
+        /// <summary>Provider name (Ollama, Claude) for logging and evaluation reports.</summary>
+        string ProviderName { get; }
 
-        Task<string> GenerateCompletionAsync(string prompt);
+        /// <summary>Model identifier used by this provider.</summary>
+        string ModelName { get; }
 
+        /// <summary>Grounded answer generation over retrieved context.</summary>
+        Task<string> GenerateAnswerAsync(
+            string question,
+            List<RetrievedChunk> context,
+            CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// Raw completion. Defaults to JSON output, which is what the evaluators
+        /// and rerankers expect; pass <see cref="CompletionOptions.Text"/> for prose.
+        /// </summary>
+        Task<string> GenerateCompletionAsync(
+            string prompt,
+            CompletionOptions? options = null,
+            CancellationToken cancellationToken = default);
     }
 }

@@ -1,6 +1,7 @@
-﻿
+
 using System.Diagnostics;
 using DocumentRAG.Models;
+using DocumentRAG.Services;
 using DocumentRAG.Services.Interfaces;
 using Microsoft.AspNetCore.Mvc;
 
@@ -18,8 +19,8 @@ namespace DocumentRAG.Controllers
         private readonly IChatCompletionService _chatCompletionService;
         private readonly ILogger<DocumentsController> _logger;
         private readonly IOcrService _ocrService;
-        private readonly IQueryRewritingService _queryRewritingService;
-        private readonly IHybridSearchService _hybridSearchService;
+        private readonly RetrievalPipeline _retrievalPipeline;
+        private readonly SearchResponseCache _responseCache;
 
         public DocumentsController(
             IPdfTextExtractor pdfTextExtractor,
@@ -30,9 +31,10 @@ namespace DocumentRAG.Controllers
             IChatCompletionService chatCompletionService,
             ILogger<DocumentsController> logger,
             IOcrService ocrService,
-            IQueryRewritingService queryRewritingService,
-            IHybridSearchService hybridSearchService)
+            RetrievalPipeline retrievalPipeline,
+            SearchResponseCache responseCache)
         {
+            _responseCache = responseCache;
             _pdfTextExtractor = pdfTextExtractor;
             _textChunker = textChunker;
             _embeddingService = embeddingService;
@@ -41,8 +43,7 @@ namespace DocumentRAG.Controllers
             _chatCompletionService = chatCompletionService;
             _logger = logger;
             _ocrService = ocrService;
-            _queryRewritingService = queryRewritingService;
-            _hybridSearchService = hybridSearchService;
+            _retrievalPipeline = retrievalPipeline;
         }
 
         [HttpPost("ocr-test")]
@@ -209,9 +210,10 @@ namespace DocumentRAG.Controllers
                     timer.Elapsed.TotalMilliseconds;
             }
 
+            // Never log full document text at Information level (size and data privacy).
             _logger.LogInformation(
-                "Extracted document text: {ExtractedText}",
-                extractedText);
+                "Extracted {Characters} characters of document text.",
+                extractedText?.Length ?? 0);
 
             if (string.IsNullOrWhiteSpace(extractedText))
                 return BadRequest("No readable text found in the uploaded document.");
@@ -262,6 +264,9 @@ namespace DocumentRAG.Controllers
                     timer.Elapsed.TotalMilliseconds;
             }
 
+            // Cached answers may be based on the old document set.
+            _responseCache.Invalidate();
+
             totalTimer.Stop();
 
             timings["Total"] =
@@ -287,485 +292,202 @@ namespace DocumentRAG.Controllers
 
         [HttpPost("search")]
         public async Task<IActionResult> Search(
-            [FromBody] SearchRequest request)
+            [FromBody] SearchRequest request,
+            CancellationToken cancellationToken)
         {
-            var totalTimer = Stopwatch.StartNew();
-            var timings = new Dictionary<string, double>();
-            var timer = Stopwatch.StartNew();
-
             if (string.IsNullOrWhiteSpace(request.Question))
                 return BadRequest("Please provide a question.");
 
-            // 1. Rewrite the original question
-            var rewrittenQuery =
-                await _queryRewritingService.RewriteQueryAsync(
-                    request.Question);
-
-            timings["QueryRewriting"] =
-                timer.Elapsed.TotalMilliseconds;
-
-            _logger.LogInformation(
-                "Original question: {OriginalQuestion}",
-                request.Question);
-
-            _logger.LogInformation(
-                "Rewritten query: {RewrittenQuery}",
-                rewrittenQuery);
-
-            // 2. Generate embedding from rewritten query
-            timer.Restart();
-
-            var embeddings =
-                await _embeddingService.GenerateEmbeddingsAsync(
-                    new List<string> { rewrittenQuery });
-
-            timings["QuestionEmbedding"] =
-                timer.Elapsed.TotalMilliseconds;
-
-            if (embeddings.Length == 0 || embeddings[0].Length == 0)
-                return StatusCode(500, "Query embedding generation failed.");
-
-            var queryEmbedding = embeddings[0];
-
-            // 3. Vector search
-            timer.Restart();
-
-            var vectorChunks =
-                await _qdrantService.SearchSimilarChunksAsync(
-                    queryEmbedding,
-                    topK: 3,
-                    documentId: request.DocumentId);
-
-            timings["QdrantSearch"] =
-                timer.Elapsed.TotalMilliseconds;
-
-            _logger.LogInformation(
-                "Vector search returned {VectorCount} chunks.",
-                vectorChunks.Count);
-
-            // 4. Apply similarity threshold to vector results
-            timer.Restart();
-
-            const float minimumScore = 0.50f;
-
-            vectorChunks = vectorChunks
-                .Where(chunk => chunk.Score >= minimumScore)
-                .ToList();
-
-            timings["SimilarityFiltering"] =
-                timer.Elapsed.TotalMilliseconds;
-
-            _logger.LogInformation(
-                "Vector chunks after threshold filtering: {@Chunks}",
-                vectorChunks.Select(x => new
-                {
-                    x.FileName,
-                    x.ChunkIndex,
-                    x.Score
-                }));
-
-            // 5. Keyword search
-            timer.Restart();
-
-            var keywordChunks =
-                await _qdrantService.SearchKeywordChunksAsync(
-                    request.Question,
-                    topK: 3,
-                    documentId: request.DocumentId);
-
-            timings["KeywordSearch"] =
-                timer.Elapsed.TotalMilliseconds;
-
-            _logger.LogInformation(
-                "Keyword search returned {KeywordCount} chunks.",
-                keywordChunks.Count);
-
-            _logger.LogInformation(
-                "Keyword chunks: {@Chunks}",
-                keywordChunks.Select(x => new
-                {
-                    x.FileName,
-                    x.ChunkIndex
-                }));
-
-            // 6. Combine vector and keyword results using RRF
-            timer.Restart();
-
-            var relevantChunks =
-                _hybridSearchService.CombineResults(
-                    vectorChunks,
-                    keywordChunks,
-                    topK: 3);
-
-            timings["HybridSearch"] =
-                timer.Elapsed.TotalMilliseconds;
-
-            _logger.LogInformation(
-                "Hybrid search returned {HybridCount} chunks.",
-                relevantChunks.Count);
-
-            _logger.LogInformation(
-                "Hybrid search results: {@Chunks}",
-                relevantChunks.Select(x => new
-                {
-                    x.FileName,
-                    x.ChunkIndex,
-                    x.Score
-                }));
-            // Reject keyword-only results when vector search finds no
-            // sufficiently similar document chunks.
-            if (vectorChunks.Count == 0)
+            if (_responseCache.TryGet(request, out var cached))
             {
-                relevantChunks.Clear();
-
-                _logger.LogWarning(
-                    "No relevant vector chunks found. Rejecting keyword-only results.");
+                Response.Headers["X-Cache"] = "HIT";
+                return Ok(cached);
             }
 
-            // 7. No retrieved chunks: select the knowledge source
-            if (relevantChunks.Count == 0)
+            var result = await SearchCoreAsync(request, cancellationToken);
+
+            if (result is OkObjectResult { Value: not null } ok)
+                _responseCache.Set(request, ok.Value);
+
+            Response.Headers["X-Cache"] = "MISS";
+            return result;
+        }
+
+        private async Task<IActionResult> SearchCoreAsync(
+            SearchRequest request,
+            CancellationToken cancellationToken)
+        {
+            var totalTimer = Stopwatch.StartNew();
+
+            var settings = new RetrievalSettings
             {
-                timer.Restart();
+                DocumentId = request.DocumentId,
+                RerankingMode = request.RerankingMode,
+                FinalTopK = request.TopK
+            };
 
-                var isCompanySpecific =
-                    await IsCompanySpecificQuestionAsync(
-                        request.Question);
+            // 1-3. Rewrite + hybrid retrieval (vector + BM25) + weighted RRF
+            CandidateSet candidates;
 
-                timings["QuestionClassification"] =
-                    timer.Elapsed.TotalMilliseconds;
+            try
+            {
+                if (request.RerankingMode != null)
+                    RerankingModes.Normalize(request.RerankingMode);
 
-                _logger.LogInformation(
-                    "Question classification: {Classification}",
-                    isCompanySpecific ? "COMPANY_SPECIFIC" : "GENERAL");
+                candidates = await _retrievalPipeline.RetrieveCandidatesAsync(
+                    request.Question, settings, cancellationToken);
+            }
+            catch (ArgumentException ex)
+            {
+                return BadRequest(ex.Message);
+            }
 
-                // Company-specific question: do not invent company information.
-                if (isCompanySpecific)
+            // 4. Weak semantic match: decide between general knowledge and the documents.
+            //    A company-specific question still tries the retrieved candidates; the
+            //    answer prompt replies "not found" when they do not support an answer.
+            if (!candidates.IsAnswerable || candidates.Candidates.Count == 0)
+            {
+                var classificationTimer = Stopwatch.StartNew();
+
+                var isCompanySpecific = await IsCompanySpecificQuestionAsync(
+                    request.Question,
+                    candidates.Candidates
+                        .Take(3)
+                        .Select(c => $"{c.FileName}: \"{string.Join(' ', c.Text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Take(40))}...\"")
+                        .ToList(),
+                    cancellationToken);
+
+                candidates.Timings["QuestionClassification"] = classificationTimer.Elapsed.TotalMilliseconds;
+
+                if (!isCompanySpecific || candidates.Candidates.Count == 0)
                 {
-                    totalTimer.Stop();
-
-                    timings["Total"] =
-                        totalTimer.Elapsed.TotalMilliseconds;
-
-                    return Ok(new
-                    {
-                        Question = request.Question,
-                        Answer = "I could not find this information in the uploaded documents.",
-                        AnswerMode = "DocumentNotFound",
-                        Sources = new List<object>(),
-                        Timings = timings
-                    });
+                    return await AnswerWithoutDocumentsAsync(request, candidates, isCompanySpecific, totalTimer, cancellationToken);
                 }
 
-                // General question: use the LLM's general knowledge.
-                timer.Restart();
-
-                var generalPrompt = $"""
-        You are a helpful general-purpose AI assistant.
-
-        Answer the following question using your general knowledge.
-
-        Rules:
-        1. Do not claim that the answer comes from uploaded documents.
-        2. Give a clear and useful answer.
-        3. If you are uncertain, clearly say so.
-
-        Question: {request.Question}
-
-        Answer:
-        """;
-
-                var generalAnswer =
-                    await _chatCompletionService.GenerateCompletionAsync(
-                        generalPrompt);
-
-                timings["GeneralAnswerGeneration"] =
-                    timer.Elapsed.TotalMilliseconds;
-
-                totalTimer.Stop();
-
-                timings["Total"] =
-                    totalTimer.Elapsed.TotalMilliseconds;
-
-                return Ok(new
-                {
-                    Question = request.Question,
-                    Answer = generalAnswer,
-                    AnswerMode = "GeneralKnowledge",
-                    Sources = new List<object>(),
-                    Timings = timings
-                });
+                _logger.LogInformation(
+                    "Company-specific question with a weak match (top vector {Top:F3}); answering from the retrieved candidates.",
+                    candidates.TopVectorScore);
             }
 
-            // 8. Select unique parent chunks
-            timer.Restart();
+            // 5. Rerank (Baseline | LLM | CrossEncoder, with graceful fallback)
+            var rerank = await _retrievalPipeline.RerankAsync(candidates, settings, cancellationToken);
 
-            var parentChunks = relevantChunks
-                .GroupBy(chunk => chunk.ParentId)
-                .Select(group =>
-                {
-                    var chunk = group.First();
+            // 6. Small-to-big: expand children to parent context within the word budget
+            var context = _retrievalPipeline.BuildContext(rerank.Chunks, settings, candidates.Timings);
 
-                    return new RetrievedChunk
-                    {
-                        DocumentId = chunk.DocumentId,
-                        DocumentHash = chunk.DocumentHash,
-                        FileName = chunk.FileName,
-                        ChunkIndex = chunk.ParentChunkIndex,
-                        ParentId = chunk.ParentId,
-                        ParentChunkIndex = chunk.ParentChunkIndex,
-                        ParentText = chunk.ParentText,
-                        Text = chunk.ParentText,
-                        Score = group.Max(x => x.Score)
-                    };
-                })
-                .ToList();
+            // 7. Grounded, cited answer
+            var generationTimer = Stopwatch.StartNew();
 
-            timings["ParentContextSelection"] =
-                timer.Elapsed.TotalMilliseconds;
+            var answer = await _chatCompletionService.GenerateAnswerAsync(
+                request.Question, context, cancellationToken);
+
+            candidates.Timings["LlmGeneration"] = generationTimer.Elapsed.TotalMilliseconds;
+            candidates.Timings["Total"] = totalTimer.Elapsed.TotalMilliseconds;
 
             _logger.LogInformation(
-                "Hybrid retrieved {ChildCount} child chunks and selected {ParentCount} unique parent chunks.",
-                relevantChunks.Count,
-                parentChunks.Count);
-
-            // 9. Generate answer using parent context
-            timer.Restart();
-
-            var answer =
-                await _chatCompletionService.GenerateAnswerAsync(
-                    request.Question,
-                    parentChunks);
-
-            timings["LlmGeneration"] =
-                timer.Elapsed.TotalMilliseconds;
-
-            totalTimer.Stop();
-
-            timings["Total"] =
-                totalTimer.Elapsed.TotalMilliseconds;
+                "Search answered in {Total:F0} ms with {Mode} reranking ({Context} context chunks). Timings: {@Timings}",
+                totalTimer.Elapsed.TotalMilliseconds,
+                rerank.AppliedMode,
+                context.Count,
+                candidates.Timings);
 
             return Ok(new
             {
                 Question = request.Question,
                 Answer = answer,
-                AnswerMode = "UploadedDocuments",
-                Sources = parentChunks.Select(chunk => new
+                AnswerMode = AnswerHeuristics.IsAbstention(answer) ? "DocumentNotFound" : "UploadedDocuments",
+                Provider = $"{_chatCompletionService.ProviderName} ({_chatCompletionService.ModelName})",
+                RerankingMode = rerank.AppliedMode,
+                RerankFellBack = rerank.FellBack,
+                Sources = context.Select((chunk, i) => new
                 {
+                    Citation = i + 1,
                     chunk.FileName,
                     chunk.ChunkIndex,
-                    chunk.Score
+                    chunk.ParentChunkIndex,
+                    chunk.Score,
+                    chunk.RerankScore
                 }),
-                Timings = timings
+                Diagnostics = request.IncludeDiagnostics
+                    ? new
+                    {
+                        candidates.SearchQuery,
+                        candidates.RewriteSkipped,
+                        candidates.VectorHitCount,
+                        candidates.KeywordHitCount,
+                        candidates.TopVectorScore,
+                        Candidates = candidates.Candidates.Select(c => new
+                        {
+                            c.FileName, c.ChunkIndex, FusedScore = c.Score,
+                            c.VectorScore, c.VectorRank, c.KeywordScore, c.KeywordRank
+                        }),
+                        Reranked = rerank.Chunks.Select(c => new { c.FileName, c.ChunkIndex, c.RerankScore }),
+                        rerank.Error
+                    }
+                    : null,
+                Timings = candidates.Timings.ToDictionary(t => t.Key, t => Math.Round(t.Value, 1))
             });
         }
 
-        //[HttpPost("search")]
-        //public async Task<IActionResult> Search(
-        //    [FromBody] SearchRequest request)
-        //{
-        //    var totalTimer = Stopwatch.StartNew();
-        //    var timings = new Dictionary<string, double>();
-        //    var timer = Stopwatch.StartNew();
+        private async Task<IActionResult> AnswerWithoutDocumentsAsync(
+            SearchRequest request,
+            CandidateSet candidates,
+            bool isCompanySpecific,
+            Stopwatch totalTimer,
+            CancellationToken cancellationToken)
+        {
+            _logger.LogInformation(
+                "Answering without documents (top vector score {Top:F3} < {Threshold}, company-specific {Company}).",
+                candidates.TopVectorScore,
+                _retrievalPipeline.Options.AnswerableVectorScore,
+                isCompanySpecific);
 
-        //    if (string.IsNullOrWhiteSpace(request.Question))
-        //        return BadRequest("Please provide a question.");
+            if (isCompanySpecific)
+            {
+                candidates.Timings["Total"] = totalTimer.Elapsed.TotalMilliseconds;
 
-        //    // 1. Rewrite the original question
-        //    var rewrittenQuery =
-        //        await _queryRewritingService.RewriteQueryAsync(
-        //            request.Question);
+                return Ok(new
+                {
+                    Question = request.Question,
+                    Answer = PromptTemplates.NotFoundAnswer,
+                    AnswerMode = "DocumentNotFound",
+                    Sources = Array.Empty<object>(),
+                    Timings = candidates.Timings
+                });
+            }
 
-        //    timings["QueryRewriting"] =
-        //        timer.Elapsed.TotalMilliseconds;
+            var generalPrompt = $"""
+                You are a helpful general-purpose AI assistant.
 
-        //    _logger.LogInformation(
-        //        "Original question: {OriginalQuestion}",
-        //        request.Question);
+                Answer the following question using your general knowledge.
 
-        //    _logger.LogInformation(
-        //        "Rewritten query: {RewrittenQuery}",
-        //        rewrittenQuery);
+                Rules:
+                1. Do not claim that the answer comes from uploaded documents.
+                2. Give a clear and useful answer.
+                3. If you are uncertain, clearly say so.
 
-        //    // 2. Generate embedding from rewritten query
-        //    timer.Restart();
+                Question: {request.Question}
+                """;
 
-        //    var embeddings =
-        //        await _embeddingService.GenerateEmbeddingsAsync(
-        //            new List<string> { rewrittenQuery });
+            var generationTimer = Stopwatch.StartNew();
 
-        //    timings["QuestionEmbedding"] =
-        //        timer.Elapsed.TotalMilliseconds;
+            var generalAnswer = await _chatCompletionService.GenerateCompletionAsync(
+                generalPrompt,
+                CompletionOptions.Text(maxTokens: 800),
+                cancellationToken);
 
-        //    if (embeddings.Length == 0 || embeddings[0].Length == 0)
-        //        return StatusCode(500, "Query embedding generation failed.");
+            candidates.Timings["GeneralAnswerGeneration"] = generationTimer.Elapsed.TotalMilliseconds;
+            candidates.Timings["Total"] = totalTimer.Elapsed.TotalMilliseconds;
 
-        //    var queryEmbedding = embeddings[0];
-
-        //    // 3. Vector search
-        //    timer.Restart();
-
-        //    var vectorChunks =
-        //        await _qdrantService.SearchSimilarChunksAsync(
-        //            queryEmbedding,
-        //            topK: 3,
-        //            documentId: request.DocumentId);
-
-        //    timings["QdrantSearch"] =
-        //        timer.Elapsed.TotalMilliseconds;
-
-        //    _logger.LogInformation(
-        //        "Vector search returned {VectorCount} chunks.",
-        //        vectorChunks.Count);
-
-        //    // 4. Apply similarity threshold to vector results
-        //    timer.Restart();
-
-        //    const float minimumScore = 0.50f;
-
-        //    vectorChunks = vectorChunks
-        //        .Where(chunk => chunk.Score >= minimumScore)
-        //        .ToList();
-
-        //    timings["SimilarityFiltering"] =
-        //        timer.Elapsed.TotalMilliseconds;
-
-        //    _logger.LogInformation(
-        //        "Vector chunks after threshold filtering: {@Chunks}",
-        //        vectorChunks.Select(x => new
-        //        {
-        //            x.FileName,
-        //            x.ChunkIndex,
-        //            x.Score
-        //        }));
-
-        //    // 5. Keyword search
-        //    timer.Restart();
-
-        //    var keywordChunks =
-        //        await _qdrantService.SearchKeywordChunksAsync(
-        //            request.Question,
-        //            topK: 3,
-        //            documentId: request.DocumentId);
-
-        //    timings["KeywordSearch"] =
-        //        timer.Elapsed.TotalMilliseconds;
-
-        //    _logger.LogInformation(
-        //        "Keyword search returned {KeywordCount} chunks.",
-        //        keywordChunks.Count);
-
-        //    _logger.LogInformation(
-        //        "Keyword chunks: {@Chunks}",
-        //        keywordChunks.Select(x => new
-        //        {
-        //            x.FileName,
-        //            x.ChunkIndex
-        //        }));
-
-        //    // 6. Combine vector and keyword results using RRF
-        //    timer.Restart();
-
-        //    var relevantChunks =
-        //        _hybridSearchService.CombineResults(
-        //            vectorChunks,
-        //            keywordChunks,
-        //            topK: 3);
-
-        //    timings["HybridSearch"] =
-        //        timer.Elapsed.TotalMilliseconds;
-
-        //    _logger.LogInformation(
-        //        "Hybrid search returned {HybridCount} chunks.",
-        //        relevantChunks.Count);
-
-        //    _logger.LogInformation(
-        //        "Hybrid search results: {@Chunks}",
-        //        relevantChunks.Select(x => new
-        //        {
-        //            x.FileName,
-        //            x.ChunkIndex,
-        //            x.Score
-        //        }));
-
-        //    // 7. Return fallback if no relevant chunks are found
-        //    if (relevantChunks.Count == 0)
-        //    {
-        //        totalTimer.Stop();
-
-        //        timings["Total"] =
-        //            totalTimer.Elapsed.TotalMilliseconds;
-
-        //        _logger.LogInformation(
-        //            "Search timings (no relevant chunks): {@Timings}",
-        //            timings);
-
-        //        return Ok(new
-        //        {
-        //            Question = request.Question,
-        //            Answer = "I could not find relevant information in the uploaded documents.",
-        //            Sources = new List<object>(),
-        //            Timings = timings
-        //        });
-        //    }
-
-        //    // 8. Select unique parent chunks
-        //    timer.Restart();
-
-        //    var parentChunks = relevantChunks
-        //        .GroupBy(chunk => chunk.ParentId)
-        //        .Select(group =>
-        //        {
-        //            var chunk = group.First();
-
-        //            return new RetrievedChunk
-        //            {
-        //                DocumentId = chunk.DocumentId,
-        //                DocumentHash = chunk.DocumentHash,
-        //                FileName = chunk.FileName,
-        //                ChunkIndex = chunk.ParentChunkIndex,
-        //                ParentId = chunk.ParentId,
-        //                ParentChunkIndex = chunk.ParentChunkIndex,
-        //                ParentText = chunk.ParentText,
-        //                Text = chunk.ParentText,
-        //                Score = group.Max(x => x.Score)
-        //            };
-        //        })
-        //        .ToList();
-
-        //    timings["ParentContextSelection"] =
-        //        timer.Elapsed.TotalMilliseconds;
-
-        //    _logger.LogInformation(
-        //        "Hybrid retrieved {ChildCount} child chunks and selected {ParentCount} unique parent chunks.",
-        //        relevantChunks.Count,
-        //        parentChunks.Count);
-
-        //    // 9. Generate answer using parent context
-        //    timer.Restart();
-
-        //    var answer =
-        //        await _chatCompletionService.GenerateAnswerAsync(
-        //            request.Question,
-        //            parentChunks);
-
-        //    timings["LlmGeneration"] =
-        //        timer.Elapsed.TotalMilliseconds;
-
-
-        //    return Ok(new
-        //    {
-        //        Question = request.Question,
-        //        Answer = answer,
-        //        Sources = parentChunks.Select(chunk => new
-        //        {
-        //            chunk.FileName,
-        //            chunk.ChunkIndex,
-        //            chunk.Score
-        //        }),
-        //        Timings = timings
-        //    });
-        //}
-
+            return Ok(new
+            {
+                Question = request.Question,
+                Answer = generalAnswer,
+                AnswerMode = "GeneralKnowledge",
+                Sources = Array.Empty<object>(),
+                Timings = candidates.Timings
+            });
+        }
 
         [HttpPost("ocr-pdf-test")]
         public async Task<IActionResult> TestPdfOcr(IFormFile file)
@@ -790,75 +512,99 @@ namespace DocumentRAG.Controllers
         }
 
 
-        private async Task<bool> IsCompanySpecificQuestionAsync(string question)
+        private async Task<bool> IsCompanySpecificQuestionAsync(
+            string question,
+            IReadOnlyList<string> candidateExcerpts,
+            CancellationToken cancellationToken)
         {
             var normalizedQuestion = question.ToLowerInvariant();
+
+            // Showing the classifier the closest document excerpts lets a small model
+            // recognise short or abbreviated questions ("what about wfh?").
+            var documentHint = candidateExcerpts.Count == 0
+                ? string.Empty
+                : $"""
+
+                Closest excerpts from the uploaded company documents:
+                {string.Join("\n", candidateExcerpts.Select(d => $"- {d}"))}
+                If the question is about a topic these excerpts cover, it is COMPANY_SPECIFIC.
+                """;
 
             // Clearly general topics that do not require company documents.
             var generalKeywords = new[]
             {
-        "trip",
-        "travel",
-        "vacation",
-        "tourism",
-        "itinerary",
-        "holiday destination",
-        "sightseeing",
-        "tourist places",
-        "weather",
-        "programming",
-        "technology",
-        "education"
-    };
+                "trip", "travel", "vacation", "tourism", "itinerary",
+                "holiday destination", "sightseeing", "tourist places",
+                "weather", "programming", "technology", "education"
+            };
 
-            if (generalKeywords.Any(keyword =>
-                normalizedQuestion.Contains(keyword)))
+            // Clearly workplace questions (checked first: "company travel policy" is not general): skip the LLM call (faster and more reliable
+            // than a small model, which sometimes calls "company dress code" GENERAL).
+            var companyTerms = new HashSet<string>
             {
-                _logger.LogInformation(
-                    "General question identified using keyword rules.");
+                "company", "employee", "employees", "employer", "policy", "policies",
+                "hr", "manager", "leave", "attendance", "payroll", "salary", "wfh",
+                "office", "colleague", "colleagues", "our"
+            };
 
+            if (TextTokenizer.Tokenize(question).Any(companyTerms.Contains))
+            {
+                _logger.LogInformation("Company-specific question identified using keyword rules.");
+                return true;
+            }
+
+            if (generalKeywords.Any(normalizedQuestion.Contains))
+            {
+                _logger.LogInformation("General question identified using keyword rules.");
                 return false;
             }
 
-            // Use LLM for questions that need further classification.
-            var prompt = $"""
-    Classify the following question into exactly one category.
+            var prompt = $$"""
+                Classify the question into exactly one category.
 
-    GENERAL:
-    Public knowledge, general advice, travel, technology,
-    education, personal planning, hobbies, and everyday topics.
+                GENERAL: public knowledge, general advice, travel, technology,
+                education, personal planning, hobbies and everyday topics.
 
-    COMPANY_SPECIFIC:
-    Questions about a particular company's internal policies,
-    employee rules, leave, attendance, procedures, or information
-    that depends on uploaded company documents.
+                COMPANY_SPECIFIC: a particular company's internal policies, employee
+                rules, leave, attendance, remote work / work from home, procedures, or
+                anything that depends on uploaded company documents. Workplace
+                abbreviations such as WFH, PTO or HR refer to company policies.
+                {{documentHint}}
 
-    Examples:
-    Question: How should I plan my Goa trip?
-    Classification: GENERAL
+                Examples:
+                "How should I plan my Goa trip?" -> GENERAL
+                "How many days of annual leave can employees take?" -> COMPANY_SPECIFIC
+                "What is the employee attendance policy?" -> COMPANY_SPECIFIC
 
-    Question: How many days of annual leave can employees take?
-    Classification: COMPANY_SPECIFIC
+                Question: {{question}}
 
-    Question: What is the employee attendance policy?
-    Classification: COMPANY_SPECIFIC
+                Return ONLY this JSON: {"category": "GENERAL"} or {"category": "COMPANY_SPECIFIC"}
+                """;
 
-    Return ONLY:
-    GENERAL
-    or
-    COMPANY_SPECIFIC
+            try
+            {
+                var result = await _chatCompletionService.GenerateCompletionAsync(
+                    prompt,
+                    CompletionOptions.Json(maxTokens: 30),
+                    cancellationToken);
 
-    Question: {question}
-    """;
+                // Parse the category explicitly. The previous check compared the raw
+                // (JSON-forced) output to "GENERAL", so it almost always returned true.
+                var upper = result.ToUpperInvariant();
 
-            var result =
-                await _chatCompletionService.GenerateCompletionAsync(prompt);
+                if (upper.Contains("COMPANY_SPECIFIC"))
+                    return true;
 
-            var classification = result.Trim().ToUpperInvariant();
+                if (upper.Contains("GENERAL"))
+                    return false;
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                _logger.LogWarning(ex, "Question classification failed.");
+            }
 
-            return classification != "GENERAL";
+            // Unknown: be safe and do not invent company information.
+            return true;
         }
-
     }
-
 }

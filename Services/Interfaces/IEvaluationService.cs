@@ -4,7 +4,14 @@ namespace DocumentRAG.Services.Interfaces
 {
     public interface IEvaluationService
     {
+        /// <summary>Evaluate a single reranking mode (request.RerankingMode).</summary>
         Task<AggregateEvaluationReport> EvaluateAsync(
-                  EvaluationRequest request);
+            EvaluationRequest request,
+            CancellationToken cancellationToken = default);
+
+        /// <summary>Compare several reranking modes on identical candidate sets.</summary>
+        Task<AggregateEvaluationReport> CompareAsync(
+            EvaluationRequest request,
+            CancellationToken cancellationToken = default);
     }
 }

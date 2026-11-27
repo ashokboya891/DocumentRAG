@@ -1,74 +1,140 @@
-
 using System.Reflection;
+using System.Text.Json;
+using Anthropic;
+using DocumentRAG.Models.Options;
 using DocumentRAG.Services;
 using DocumentRAG.Services.Interfaces;
+using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
+using Microsoft.Extensions.Options;
 
 try
 {
     var builder = WebApplication.CreateBuilder(args);
 
+    // ---------------- Configuration ----------------
+    builder.Services.Configure<RagOptions>(builder.Configuration.GetSection(RagOptions.SectionName));
+    builder.Services.Configure<LlmOptions>(builder.Configuration.GetSection(LlmOptions.SectionName));
+    builder.Services.Configure<QdrantOptions>(builder.Configuration.GetSection(QdrantOptions.SectionName));
+    builder.Services.Configure<CrossEncoderOptions>(builder.Configuration.GetSection(CrossEncoderOptions.SectionName));
+
+    var llmOptions = builder.Configuration.GetSection(LlmOptions.SectionName).Get<LlmOptions>() ?? new LlmOptions();
+    var qdrantOptions = builder.Configuration.GetSection(QdrantOptions.SectionName).Get<QdrantOptions>() ?? new QdrantOptions();
+    var crossEncoderOptions = builder.Configuration.GetSection(CrossEncoderOptions.SectionName).Get<CrossEncoderOptions>() ?? new CrossEncoderOptions();
+
+    ValidateProvider(llmOptions.Provider, "Llm:Provider");
+    ValidateProvider(llmOptions.JudgeProvider, "Llm:JudgeProvider");
+
     builder.Services.AddControllers();
 
-    builder.Services.AddScoped<IRerankingService, RerankingService>();
-
-    builder.Services.AddHttpClient<ICrossEncoderService, CrossEncoderService>(
-    client =>
+    // ---------------- Infrastructure clients ----------------
+    builder.Services.AddHttpClient<IQdrantService, QdrantService>(client =>
     {
-        var baseUrl = builder.Configuration["CrossEncoder:BaseUrl"]
-            ?? "http://127.0.0.1:8000/";
-
-        client.BaseAddress = new Uri(baseUrl);
-        client.Timeout = TimeSpan.FromMinutes(2);
+        client.BaseAddress = new Uri(qdrantOptions.BaseUrl);
+        client.Timeout = TimeSpan.FromSeconds(qdrantOptions.TimeoutSeconds);
     });
 
+    builder.Services.AddHttpClient<IEmbeddingService, OllamaEmbeddingService>(client =>
+    {
+        client.BaseAddress = new Uri(llmOptions.Ollama.BaseUrl);
+        client.Timeout = TimeSpan.FromSeconds(llmOptions.Ollama.TimeoutSeconds);
+    });
 
+    builder.Services.AddHttpClient<ICrossEncoderService, CrossEncoderService>(client =>
+    {
+        client.BaseAddress = new Uri(crossEncoderOptions.BaseUrl);
+        // Short timeout: on failure the router falls back to fused order instead of hanging the request.
+        client.Timeout = TimeSpan.FromSeconds(crossEncoderOptions.TimeoutSeconds);
+    });
+
+    builder.Services.AddHttpClient("health", client => client.Timeout = TimeSpan.FromSeconds(5));
+
+    // ---------------- LLM providers ----------------
+    // Ollama (local Gemma 3) and Claude are both registered; configuration selects which one
+    // serves generation/rewriting/LLM-reranking (Llm:Provider) and which one judges
+    // evaluations (Llm:JudgeProvider).
+    builder.Services.AddHttpClient<OllamaChatService>(client =>
+    {
+        client.BaseAddress = new Uri(llmOptions.Ollama.BaseUrl);
+        client.Timeout = TimeSpan.FromSeconds(llmOptions.Ollama.TimeoutSeconds);
+    });
+
+    // Created lazily: an API key is only required when Claude is actually selected.
+    builder.Services.AddSingleton(sp =>
+    {
+        var claude = sp.GetRequiredService<IOptions<LlmOptions>>().Value.Claude;
+
+        var apiKey = string.IsNullOrWhiteSpace(claude.ApiKey)
+            ? Environment.GetEnvironmentVariable("ANTHROPIC_API_KEY")
+            : claude.ApiKey;
+
+        if (string.IsNullOrWhiteSpace(apiKey))
+        {
+            throw new InvalidOperationException(
+                "Claude provider selected but no API key found. Set ANTHROPIC_API_KEY or Llm:Claude:ApiKey (user-secrets).");
+        }
+
+        return new AnthropicClient
+        {
+            ApiKey = apiKey,
+            Timeout = TimeSpan.FromSeconds(claude.TimeoutSeconds)
+        };
+    });
+
+    builder.Services.AddScoped<ClaudeChatService>();
+
+    builder.Services.AddKeyedScoped<IChatCompletionService>(
+        LlmProviders.Ollama, (sp, _) => sp.GetRequiredService<OllamaChatService>());
+
+    builder.Services.AddKeyedScoped<IChatCompletionService>(
+        LlmProviders.Claude, (sp, _) => sp.GetRequiredService<ClaudeChatService>());
+
+    builder.Services.AddScoped<IChatCompletionService>(sp =>
+        sp.GetRequiredKeyedService<IChatCompletionService>(
+            sp.GetRequiredService<IOptions<LlmOptions>>().Value.Provider));
+
+    builder.Services.AddKeyedScoped<IChatCompletionService>(
+        LlmProviders.JudgeKey,
+        (sp, _) => sp.GetRequiredKeyedService<IChatCompletionService>(
+            sp.GetRequiredService<IOptions<LlmOptions>>().Value.JudgeProvider));
+
+    // ---------------- RAG pipeline ----------------
+    builder.Services.AddScoped<IQueryRewritingService, QueryRewritingService>();
     builder.Services.AddScoped<IHybridSearchService, HybridSearchService>();
+    builder.Services.AddScoped<IRerankingService, RerankingService>();
+    builder.Services.AddScoped<RerankerRouter>();
+    builder.Services.AddScoped<RetrievalPipeline>();
 
-    builder.Services.AddScoped<IQueryRewritingService,QueryRewritingService>();
+    // ---------------- Latency ----------------
+    builder.Services.AddMemoryCache();
+    builder.Services.AddSingleton<SearchResponseCache>();
+    builder.Services.AddHostedService<OllamaWarmupService>();
 
-    // Register evaluation service
-    builder.Services.AddScoped<IEvaluationService, EvaluationService>();
-
-    builder.Services.AddScoped<IRetrievalEvaluationService, RetrievalEvaluationService>();
-
-    builder.Services.AddSingleton<EvaluationFailureAnalyzer>();
-
-    builder.Services.AddScoped< IAnswerRelevanceEvaluationService,AnswerRelevanceEvaluationService>();
-
-    builder.Services.AddScoped< IFaithfulnessEvaluationService,FaithfulnessEvaluationService>();
-
-
-    builder.Services.AddScoped<IRetrievalEvaluationService,RetrievalEvaluationService>();
-
+    // ---------------- Ingestion ----------------
     builder.Services.AddScoped<IOcrService, TesseractOcrService>();
-
     builder.Services.AddScoped<IDocumentHashService, DocumentHashService>();
-    builder.Services.AddScoped<
-        IPdfTextExtractor,
-        PdfTextExtractor>();
+    builder.Services.AddScoped<IPdfTextExtractor, PdfTextExtractor>();
     builder.Services.AddScoped<ITextChunker, TextChunker>();
 
-    builder.Services.AddHttpClient<IEmbeddingService, OllamaEmbeddingService>(
-    client =>
-    {
-        client.BaseAddress = new Uri("http://localhost:11434/");
-        client.Timeout = TimeSpan.FromMinutes(2);
-    });
+    // ---------------- Evaluation ----------------
+    builder.Services.AddScoped<IEvaluationService, EvaluationService>();
+    builder.Services.AddScoped<IRetrievalEvaluationService, RetrievalEvaluationService>();
+    builder.Services.AddScoped<IAnswerRelevanceEvaluationService, AnswerRelevanceEvaluationService>();
+    builder.Services.AddScoped<IFaithfulnessEvaluationService, FaithfulnessEvaluationService>();
+    builder.Services.AddSingleton<EvaluationFailureAnalyzer>();
 
-    builder.Services.AddHttpClient<IQdrantService, QdrantService>(
-    client =>
-    {
-        client.BaseAddress = new Uri("http://localhost:6333/");
-        client.Timeout = TimeSpan.FromMinutes(2);
-    });
-
-    builder.Services.AddHttpClient<IChatCompletionService, OllamaChatService>(
-    client =>
-    {
-        client.BaseAddress = new Uri("http://localhost:11434/");
-        client.Timeout = TimeSpan.FromMinutes(5);
-    });
-
+    // ---------------- Health checks ----------------
+    builder.Services.AddHealthChecks()
+        .AddTypeActivatedCheck<UrlHealthCheck>(
+            "qdrant", HealthStatus.Unhealthy, ["ready"],
+            new Uri(new Uri(qdrantOptions.BaseUrl), "readyz").ToString())
+        .AddTypeActivatedCheck<UrlHealthCheck>(
+            "ollama", HealthStatus.Unhealthy, ["ready"],
+            new Uri(new Uri(llmOptions.Ollama.BaseUrl), "api/tags").ToString())
+        // Cross-Encoder is optional: the pipeline falls back without it, so report Degraded.
+        .AddTypeActivatedCheck<UrlHealthCheck>(
+            "cross-encoder", HealthStatus.Degraded, ["ready"],
+            new Uri(new Uri(crossEncoderOptions.BaseUrl), "health").ToString());
 
     builder.Services.AddEndpointsApiExplorer();
     builder.Services.AddSwaggerGen();
@@ -86,26 +152,21 @@ try
 
     app.MapControllers();
 
-    //app.MapGet("/evaluation/metrics-test",
-    //(IRetrievalEvaluationService service) =>
-    //{
-    //    var retrievedChunks = new List<int> { 1, 3, 4 };
-    //    var expectedChunks = new List<int> { 1, 2 };
+    app.MapHealthChecks("/health", new HealthCheckOptions
+    {
+        ResponseWriter = async (context, report) =>
+        {
+            context.Response.ContentType = "application/json";
 
-    //    var precision = service.CalculatePrecisionAtK(
-    //        retrievedChunks, expectedChunks);
-
-    //    var recall = service.CalculateRecallAtK(
-    //        retrievedChunks, expectedChunks);
-
-    //    return Results.Ok(new
-    //    {
-    //        RetrievedChunks = retrievedChunks,
-    //        ExpectedChunks = expectedChunks,
-    //        PrecisionAtK = precision,
-    //        RecallAtK = recall
-    //    });
-    //});
+            await context.Response.WriteAsync(JsonSerializer.Serialize(new
+            {
+                status = report.Status.ToString(),
+                checks = report.Entries.ToDictionary(
+                    e => e.Key,
+                    e => new { status = e.Value.Status.ToString(), e.Value.Description })
+            }));
+        }
+    });
 
     await app.RunAsync();
 }
@@ -121,8 +182,17 @@ catch (ReflectionTypeLoadException ex)
 
     throw;
 }
-catch (Exception ex)
+catch (Exception ex) when (ex is not HostAbortedException)
 {
     Console.WriteLine(ex.ToString());
     throw;
+}
+
+static void ValidateProvider(string provider, string setting)
+{
+    if (provider is not (LlmProviders.Ollama or LlmProviders.Claude))
+    {
+        throw new InvalidOperationException(
+            $"{setting} must be '{LlmProviders.Ollama}' or '{LlmProviders.Claude}', got '{provider}'.");
+    }
 }

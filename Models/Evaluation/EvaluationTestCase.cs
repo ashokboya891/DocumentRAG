@@ -8,8 +8,7 @@
 
         public string ExpectedAnswer { get; set; } = string.Empty;
 
-        public string ExpectedSourceFile { get; set; } = string.Empty;
+        public List<ExpectedRelevantChunk> ExpectedRelevantChunks { get; set; } = [];
 
-        public List<int> ExpectedChunkIndexes { get; set; } = [];
     }
 }

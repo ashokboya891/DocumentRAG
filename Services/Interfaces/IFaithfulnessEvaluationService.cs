@@ -7,5 +7,6 @@ public interface IFaithfulnessEvaluationService
     Task<FaithfulnessResult> EvaluateAsync(
         string question,
         string context,
-        string generatedAnswer);
+        string generatedAnswer,
+        CancellationToken cancellationToken = default);
 }

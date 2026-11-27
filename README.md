@@ -1241,3 +1241,79 @@ DocumentRAG is a compact local RAG application built in ASP.NET Core with Ollama
 
 The code is useful as a learning project and a functional prototype, but it has a few concrete implementation caveats. The most important one is the PDF text extraction method returning an empty string, which means the upload path relies on OCR fallback for scanned PDFs.
 
+## 42. Retrieval Pipeline v2: Hybrid Retrieval, Reranking, Evaluation, Providers
+
+`/documents/search` and `/evaluation/*` now share one `RetrievalPipeline`, so evaluation measures exactly what users get.
+
+```mermaid
+flowchart LR
+    Q[Question] --> RW[LLM query rewrite]
+    Q --> V1[Vector top-N] & K1[BM25 top-N]
+    RW --> V2[Vector top-N] & K2[BM25 top-N]
+    V1 & K1 & V2 & K2 --> RRF[Weighted RRF]
+    RRF --> RR{Reranker}
+    RR -->|Baseline| CTX
+    RR -->|LLM Gemma/Claude| CTX
+    RR -->|Cross-Encoder FastAPI| CTX
+    CTX[Parent context within word budget] --> GEN[Cited answer]
+```
+
+| Stage | Implementation | Config (`Rag` section) |
+|---|---|---|
+| Candidate retrieval | Vector search per query (original + rewritten), Qdrant `score_threshold` | `CandidateK`, `MinVectorScore` |
+| Keyword retrieval | Qdrant full-text match for candidates, **BM25** ranking with collection-level IDF from the count API | `Bm25:*` |
+| Fusion | Weighted Reciprocal Rank Fusion `Σ w / (k + rank)` | `Rrf:K`, `Rrf:VectorWeight`, `Rrf:KeywordWeight`, `RerankCandidateK` |
+| Answerability gate | Best vector similarity must reach a threshold (keyword-only hits are not trusted) | `AnswerableVectorScore` |
+| Reranking | `Baseline` \| `LLM` (batched 0-10 rubric) \| `CrossEncoder`; any failure falls back to fused order | `RerankingMode`, `MinRerankScore` |
+| Context | Small-to-big: parents ordered by best child rank, deduplicated, word budget, child fallback | `UseParentContext`, `MaxContextWords` |
+| Generation | Numbered sources, mandatory `[n]` citations, partial-answer rule | `Llm:Provider` |
+
+Search request overrides: `rerankingMode`, `topK`, `includeDiagnostics` (returns fused candidates with per-retriever ranks/scores and reranker scores).
+
+### LLM providers
+
+`Llm:Provider` (generation, rewriting, LLM reranking) and `Llm:JudgeProvider` (evaluation judges) are each `Ollama` or `Claude`. Using Claude as the judge while generating with Gemma gives more trustworthy faithfulness/relevance numbers.
+
+```powershell
+dotnet user-secrets init
+dotnet user-secrets set "Llm:Claude:ApiKey" "<your key>"   # or set ANTHROPIC_API_KEY
+```
+
+Claude defaults: model `claude-opus-5-5`, effort `low`, server-side refusal fallbacks enabled.
+
+### Evaluation
+
+| Endpoint | Purpose |
+|---|---|
+| `POST /evaluation/run` | One reranking mode (`rerankingMode`) |
+| `POST /evaluation/compare` | Baseline vs LLM vs Cross-Encoder on **identical candidate sets** per question |
+
+Useful request fields: `topK`, `testCaseIds`, `rerankingModes`, `retrievalOnly` (skip generation and judges), `compareContextStrategies` (parent vs child context), and overrides `candidateK`, `rerankCandidateK`, `enableQueryRewriting`, `useKeywordSearch`, `useParentContext`.
+
+Metrics per mode: Precision@K, Recall@K, Hit Rate@K, MRR, nDCG@K, **candidate recall** (recall before reranking, the ceiling for any reranker), claim-level faithfulness score, answer relevance, answer correctness vs `expectedAnswer`, abstention rate, and latency average / p50 / p95 for end-to-end, rerank and generation.
+
+The failure analyzer separates **candidate retrieval** misses (raise `CandidateK`) from **reranking** misses (the relevant chunk was a candidate but the reranker dropped it), and only flags precision below the achievable maximum.
+
+> Changing `Rag:Chunking` changes child chunk indexes; re-label `Evaluation/rag-test-dataset.json` afterwards.
+
+### Health
+
+`GET /health` checks Qdrant, Ollama and the Cross-Encoder (the Cross-Encoder reports `Degraded`, not `Unhealthy`, because the pipeline falls back without it).
+
+### Latency
+
+| Setting | Default | Effect |
+|---|---|---|
+| `Llm:Ollama:KeepAlive` | `30m` | Keeps models loaded. Ollama's 5-minute default unloads gemma3 between questions, and reloading it costs 30-60 s. |
+| `Llm:Ollama:WarmUpOnStartup` | `true` | Loads the chat and embedding models in the background at startup. |
+| `Rag:RewriteBelowVectorScore` | `0.45` | Adaptive rewriting: the LLM rewrite (4-8 s) runs only when the original question retrieves poorly. `0` = always rewrite. |
+| `Rag:ResponseCacheMinutes` | `10` | Identical questions are answered from memory (`X-Cache: HIT`). Cleared on every upload. `0` disables. |
+
+Each Ollama call logs its load, prompt-reading and answer-writing time. On a 4 GB GPU, gemma3:4b runs about half on the CPU and writes about 4 tokens/s. The default chat model is therefore `llama3.2:3b` (80% on the GPU, about 19 tokens/s): generation p50 dropped from about 34 s to 2.2 s.
+
+`llama3.2:3b` is a weaker query rewriter and judge. Two guards compensate:
+- Rewrites that share no key term with a question of 2 or more key terms are rejected as topic drift ("learn Python?" -> "submit a leave request?").
+- Workplace words (company, employee, policy...) classify a question without an LLM call.
+
+For trustworthy evaluation metrics, set `Llm:JudgeProvider = Claude`.
+

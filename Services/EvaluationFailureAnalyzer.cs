@@ -4,77 +4,148 @@ namespace DocumentRAG.Services;
 
 public class EvaluationFailureAnalyzer
 {
-    public FailureAnalysisResult Analyze(EvaluationResult result)
+    /// <param name="result">The evaluated case.</param>
+    /// <param name="expectedRelevantCount">Number of labelled relevant chunks for the case.</param>
+    /// <param name="k">Final top-K.</param>
+    public FailureAnalysisResult Analyze(EvaluationResult result, int expectedRelevantCount, int k)
     {
         var analysis = new FailureAnalysisResult();
 
-        if (result.PrecisionAtK < 1.0)
+        // Precision is only a problem when it is below what is achievable: with one
+        // relevant chunk and K=3, a perfect retriever scores P@3 = 0.33, not 1.0.
+        var achievablePrecision = k > 0 && expectedRelevantCount > 0
+            ? Math.Min(expectedRelevantCount, k) / (double)Math.Max(1, result.RetrievedChunkIndexes.Count)
+            : 0;
+
+        if (result.RecallAtK < 1.0)
+        {
+            if (result.CandidateRecall < 1.0)
+            {
+                analysis.Findings.Add(new FailureFinding
+                {
+                    Category = "Candidate Retrieval",
+                    Severity = "Warning",
+                    Description = $"Relevant chunks were missing from the candidate pool (candidate recall {result.CandidateRecall:P0}). No reranker can recover them.",
+                    Recommendation = "Increase CandidateK, enable query rewriting / keyword search, or review chunking and the embedding model."
+                });
+            }
+            else
+            {
+                analysis.Findings.Add(new FailureFinding
+                {
+                    Category = "Reranking",
+                    Severity = "Warning",
+                    Description = $"Relevant chunks were in the candidate pool but the {result.AppliedRerankingMode} reranker did not keep them in the top {k}.",
+                    Recommendation = "Try a different reranking mode or increase TopK."
+                });
+            }
+        }
+
+        // Metrics are rounded to 4 decimals, so compare with a matching tolerance.
+        if (result.PrecisionAtK + 1e-3 < Math.Min(1.0, achievablePrecision))
         {
             analysis.Findings.Add(new FailureFinding
             {
                 Category = "Retrieval Precision",
                 Severity = "Warning",
-                Description = "Some retrieved chunks may be irrelevant.",
-                Recommendation = "Review chunking, embeddings and retrieval parameters."
+                Description = $"Precision@{k} {result.PrecisionAtK:P0} is below the achievable {Math.Min(1.0, achievablePrecision):P0}.",
+                Recommendation = "Irrelevant chunks outrank relevant ones; consider a stronger reranker or MinRerankScore."
             });
         }
 
-        if (result.RecallAtK < 1.0)
+        if (result.RerankFellBack)
         {
             analysis.Findings.Add(new FailureFinding
             {
-                Category = "Retrieval Recall",
+                Category = "Reranker Availability",
                 Severity = "Warning",
-                Description = "Some relevant chunks were not retrieved.",
-                Recommendation = "Review TopK, embeddings and retrieval strategy."
+                Description = $"{result.RerankingMode} reranking failed and fell back to fused order: {result.RerankError}",
+                Recommendation = "Check that the Cross-Encoder service / LLM provider is running."
             });
         }
 
-        if (result.IsFaithful == false)
+        if (result.Answer != null)
+            AnalyzeAnswer(result.Answer, analysis);
+
+        analysis.HasFailure = analysis.Findings.Any(x => x.Severity == "Failure");
+        analysis.HasWarning = analysis.Findings.Any(x => x.Severity == "Warning");
+        analysis.Status = analysis.HasFailure ? "Failed" : analysis.HasWarning ? "Warning" : "Passed";
+
+        return analysis;
+    }
+
+    private static void AnalyzeAnswer(AnswerEvaluation answer, FailureAnalysisResult analysis)
+    {
+        if (AnswerHeuristics.IsGenerationFailure(answer.GeneratedAnswer))
+        {
+            analysis.Findings.Add(new FailureFinding
+            {
+                Category = "Answer Generation",
+                Severity = "Failure",
+                Description = answer.GeneratedAnswer,
+                Recommendation = "Check the LLM provider (Ollama logs / memory, or Claude API status)."
+            });
+
+            return;
+        }
+
+        if (answer.IsFaithful == false)
         {
             analysis.Findings.Add(new FailureFinding
             {
                 Category = "Faithfulness",
                 Severity = "Failure",
-                Description = "The generated answer contains unsupported or contradictory information.",
-                Recommendation = "Review the retrieved context and answer generation."
+                Description = answer.UnsupportedClaims.Count > 0
+                    ? $"Unsupported claims: {string.Join(" | ", answer.UnsupportedClaims)}"
+                    : "The generated answer contains unsupported or contradictory information.",
+                Recommendation = "Tighten the answer prompt or improve the retrieved context."
             });
         }
-        else if (result.IsFaithful == null)
+        else if (answer.IsFaithful == null)
         {
             analysis.Findings.Add(new FailureFinding
             {
                 Category = "Faithfulness Evaluation",
                 Severity = "Warning",
                 Description = "Faithfulness could not be evaluated.",
-                Recommendation = "Review the faithfulness evaluator response and Ollama JSON parsing."
+                Recommendation = "Review the judge response; consider a stronger JudgeProvider (e.g. Claude)."
             });
         }
 
-        if (!result.IsAnswerRelevant)
+        if (answer.IsAnswerRelevant == false)
         {
             analysis.Findings.Add(new FailureFinding
             {
                 Category = "Answer Relevance",
                 Severity = "Failure",
-                Description = "The generated answer does not properly address the question.",
-                Recommendation = "Review the question and answer generation prompt."
+                Description = answer.IsAbstention
+                    ? "The system answered 'not found' although the question is answerable."
+                    : "The generated answer does not properly address the question.",
+                Recommendation = answer.IsAbstention
+                    ? "The relevant chunk was likely not in the context; check retrieval for this case."
+                    : "Review the question and answer generation prompt."
+            });
+        }
+        else if (answer.IsAnswerRelevant == null)
+        {
+            analysis.Findings.Add(new FailureFinding
+            {
+                Category = "Answer Relevance Evaluation",
+                Severity = "Warning",
+                Description = "Answer relevance could not be evaluated.",
+                Recommendation = "Review the judge response."
             });
         }
 
-        // Determine the overall status.
-        analysis.HasFailure = analysis.Findings
-            .Any(x => x.Severity == "Failure");
-
-        analysis.HasWarning = analysis.Findings
-            .Any(x => x.Severity == "Warning");
-
-        analysis.Status = analysis.HasFailure
-            ? "Failed"
-            : analysis.HasWarning
-                ? "Warning"
-                : "Passed";
-
-        return analysis;
+        if (answer.IsAnswerCorrect == false)
+        {
+            analysis.Findings.Add(new FailureFinding
+            {
+                Category = "Answer Correctness",
+                Severity = "Warning",
+                Description = "The answer does not match the expected answer.",
+                Recommendation = "Compare the generated answer with the reference; check retrieval and context."
+            });
+        }
     }
 }

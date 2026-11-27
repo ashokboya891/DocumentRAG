@@ -1,385 +1,389 @@
-﻿
+﻿using System.Diagnostics;
+using System.Text.Json;
 using DocumentRAG.Models;
 using DocumentRAG.Models.Evaluation;
+using DocumentRAG.Models.Options;
 using DocumentRAG.Services.Interfaces;
-using System.Diagnostics;
-using System.Text.Json;
 
 namespace DocumentRAG.Services;
 
+/// <summary>
+/// Offline evaluation over Evaluation/rag-test-dataset.json, using the SAME
+/// <see cref="RetrievalPipeline"/> that serves /documents/search.
+///
+/// For each question the candidate set is retrieved once, then every requested
+/// reranking mode reranks that identical candidate set. This makes
+/// Baseline vs LLM vs Cross-Encoder a controlled comparison and avoids
+/// re-running retrieval for every mode.
+/// </summary>
 public class EvaluationService : IEvaluationService
 {
-    private readonly IEmbeddingService _embeddingService;
-    private readonly IQdrantService _qdrantService;
+    private readonly RetrievalPipeline _pipeline;
     private readonly IRetrievalEvaluationService _retrievalEvaluationService;
     private readonly IWebHostEnvironment _environment;
-    private readonly IChatCompletionService _chatCompletionService;
+    private readonly IChatCompletionService _generator;
+    private readonly IChatCompletionService _judge;
     private readonly IFaithfulnessEvaluationService _faithfulnessEvaluationService;
     private readonly IAnswerRelevanceEvaluationService _answerRelevanceEvaluationService;
     private readonly EvaluationFailureAnalyzer _failureAnalyzer;
-    private readonly IRerankingService _rerankingService;
-    private readonly ICrossEncoderService _crossEncoderService;
+    private readonly ILogger<EvaluationService> _logger;
 
     public EvaluationService(
-        IEmbeddingService embeddingService,
-        IQdrantService qdrantService,
+        RetrievalPipeline pipeline,
         IRetrievalEvaluationService retrievalEvaluationService,
         IWebHostEnvironment environment,
-        IChatCompletionService chatCompletionService,
+        IChatCompletionService generator,
+        [FromKeyedServices(LlmProviders.JudgeKey)] IChatCompletionService judge,
         IFaithfulnessEvaluationService faithfulnessEvaluationService,
         IAnswerRelevanceEvaluationService answerRelevanceEvaluationService,
         EvaluationFailureAnalyzer failureAnalyzer,
-        IRerankingService rerankingService,
-        ICrossEncoderService crossEncoderService)
+        ILogger<EvaluationService> logger)
     {
-        _embeddingService = embeddingService;
-        _qdrantService = qdrantService;
+        _pipeline = pipeline;
         _retrievalEvaluationService = retrievalEvaluationService;
         _environment = environment;
-        _chatCompletionService = chatCompletionService;
+        _generator = generator;
+        _judge = judge;
         _faithfulnessEvaluationService = faithfulnessEvaluationService;
         _answerRelevanceEvaluationService = answerRelevanceEvaluationService;
         _failureAnalyzer = failureAnalyzer;
-        _rerankingService = rerankingService;
-        _crossEncoderService = crossEncoderService;
+        _logger = logger;
     }
 
-    public async Task<AggregateEvaluationReport> EvaluateAsync(
-        EvaluationRequest request)
+    public Task<AggregateEvaluationReport> EvaluateAsync(
+        EvaluationRequest request,
+        CancellationToken cancellationToken = default)
+        => RunAsync(request, [request.RerankingMode], cancellationToken);
+
+    public Task<AggregateEvaluationReport> CompareAsync(
+        EvaluationRequest request,
+        CancellationToken cancellationToken = default)
+        => RunAsync(
+            request,
+            request.RerankingModes is { Count: > 0 } ? request.RerankingModes : [.. RerankingModes.All],
+            cancellationToken);
+
+    private async Task<AggregateEvaluationReport> RunAsync(
+        EvaluationRequest request,
+        IReadOnlyList<string> requestedModes,
+        CancellationToken cancellationToken)
     {
         if (request.TopK <= 0)
+            throw new ArgumentException("TopK must be greater than zero.");
+
+        // Validates names and normalizes casing ("crossencoder" -> "CrossEncoder").
+        var modes = requestedModes.Select(RerankingModes.Normalize).Distinct().ToList();
+
+        var testCases = await LoadTestCasesAsync(request, cancellationToken);
+
+        var settings = new RetrievalSettings
         {
-            throw new ArgumentException(
-                "TopK must be greater than zero.");
-        }
+            FinalTopK = request.TopK,
+            CandidateK = request.CandidateK,
+            RerankCandidateK = request.RerankCandidateK,
+            EnableQueryRewriting = request.EnableQueryRewriting,
+            UseKeywordSearch = request.UseKeywordSearch,
+            UseParentContext = request.UseParentContext
+        };
 
-        if (string.IsNullOrWhiteSpace(request.RerankingMode))
-        {
-            throw new ArgumentException(
-                "RerankingMode cannot be empty.");
-        }
-
-        var datasetPath = Path.Combine(
-            _environment.ContentRootPath,
-            "Evaluation",
-            "rag-test-dataset.json");
-
-        var json = await File.ReadAllTextAsync(datasetPath);
-
-        var testCases =
-            JsonSerializer.Deserialize<List<EvaluationTestCase>>(
-                json,
-                new JsonSerializerOptions
-                {
-                    PropertyNameCaseInsensitive = true
-                }) ?? [];
-
-        if (request.TestCaseIds is not null)
-        {
-            testCases = testCases
-                .Where(x => request.TestCaseIds.Contains(x.Id))
-                .ToList();
-        }
-
+        var useParent = settings.UseParentContext ?? _pipeline.Options.UseParentContext;
         var results = new List<EvaluationResult>();
+        var candidateLatencies = new List<double>();
 
         foreach (var testCase in testCases)
         {
-            var stopwatch = Stopwatch.StartNew();
+            cancellationToken.ThrowIfCancellationRequested();
 
-            // Step 1: Generate question embedding
-            // Step 1: Generate question embedding
-            var embeddings =
-                await _embeddingService.GenerateEmbeddingsAsync(
-                    [testCase.Question]);
+            var retrievalTimer = Stopwatch.StartNew();
+            var candidates = await _pipeline.RetrieveCandidatesAsync(testCase.Question, settings, cancellationToken);
+            var retrievalMs = retrievalTimer.Elapsed.TotalMilliseconds;
 
-            if (embeddings.Length == 0 || embeddings[0].Length == 0)
+            candidateLatencies.Add(retrievalMs);
+
+            var candidateMetrics = _retrievalEvaluationService.Calculate(
+                candidates.Candidates,
+                testCase.ExpectedRelevantChunks,
+                Math.Max(1, candidates.Candidates.Count));
+
+            foreach (var mode in modes)
             {
-                throw new InvalidOperationException(
-                    $"Embedding generation failed for test case {testCase.Id}.");
+                var result = await EvaluateModeAsync(
+                    testCase, candidates, retrievalMs, candidateMetrics.RecallAtK,
+                    mode, request, settings, useParent, cancellationToken);
+
+                results.Add(result);
+
+                _logger.LogInformation(
+                    "Eval case {Id} [{Mode}]: P@{K}={P:F2} R@{K}={R:F2} MRR={Mrr:F2} candRecall={CR:F2} faithful={F} relevant={Rel} {Ms:F0} ms",
+                    testCase.Id, mode, request.TopK, result.PrecisionAtK, request.TopK, result.RecallAtK,
+                    result.MrrAtK, result.CandidateRecall, result.Answer?.IsFaithful,
+                    result.Answer?.IsAnswerRelevant, result.ResponseTimeMilliseconds);
             }
-
-            // Step 2: Retrieve candidate child chunks from Qdrant
-            var candidateK = Math.Max(request.TopK * 3, request.TopK);
-
-            var retrievedChunks =
-                    await _qdrantService.SearchSimilarChunksAsync(
-                         embeddings[0],
-                        candidateK,
-                        minimumSimilarityScore: 0.30f);
-
-            Console.WriteLine(
-                $"TestCase: {testCase.Id} | Qdrant candidates: {retrievedChunks.Count}");
-
-            // Step 3: Select retrieval strategy
-            List<RetrievedChunk> selectedChunks;
-
-            switch (request.RerankingMode.Trim().ToUpperInvariant())
-            {
-                case "BASELINE":
-
-                    // Keep the original Qdrant retrieval order.
-                    // No reranking is performed.
-                    selectedChunks = retrievedChunks
-                        .Take(request.TopK)
-                        .ToList();
-
-                    break;
-
-                case "LLM":
-
-                    // Existing Gemma-based LLM reranking.
-                    selectedChunks =
-                        await _rerankingService.RerankAsync(
-                            testCase.Question,
-                            retrievedChunks,
-                            request.TopK);
-
-                    break;
-
-                case "CROSSENCODER":
-
-                    // Hugging Face Cross-Encoder through Python FastAPI.
-                    selectedChunks =
-                        await _crossEncoderService.RerankAsync(
-                            testCase.Question,
-                            retrievedChunks,
-                            request.TopK);
-
-                    break;
-
-                default:
-
-                    throw new ArgumentException(
-                        "Invalid RerankingMode. Supported values: Baseline, LLM, CrossEncoder.");
-            }
-
-            Console.WriteLine(
-                $"TestCase: {testCase.Id} | Mode: {request.RerankingMode} | Selected chunks: {selectedChunks.Count}");
-
-            // ==========================================
-            // CHILD-ONLY EVALUATION
-            // ==========================================
-
-            // Step 4: Generate answer using selected child chunks
-            var generatedAnswer =
-                await _chatCompletionService.GenerateAnswerAsync(
-                    testCase.Question,
-                    selectedChunks);
-
-            // Step 5: Prepare child context
-            var contextText = string.Join(
-                "\n\n",
-                selectedChunks.Select(x => x.Text));
-
-            // Step 6: Evaluate child-only faithfulness
-            var faithfulnessResult =
-                await _faithfulnessEvaluationService.EvaluateAsync(
-                    testCase.Question,
-                    contextText,
-                    generatedAnswer);
-
-            // Step 7: Evaluate child-only answer relevance
-            var answerRelevanceResult =
-                await _answerRelevanceEvaluationService.EvaluateAsync(
-                    testCase.Question,
-                    generatedAnswer);
-
-            // ==========================================
-            // PARENT-CONTEXT EVALUATION
-            // ==========================================
-
-            // Step 8: Group selected children by ParentId
-            var parentChunks = selectedChunks
-                .Where(x => x.ParentId != Guid.Empty &&
-                            !string.IsNullOrWhiteSpace(x.ParentText))
-                .GroupBy(x => x.ParentId)
-                .Select(group =>
-                {
-                    var first = group.First();
-
-                    return new RetrievedChunk
-                    {
-                        DocumentId = first.DocumentId,
-                        DocumentHash = first.DocumentHash,
-                        FileName = first.FileName,
-                        ChunkIndex = first.ParentChunkIndex,
-                        ParentId = first.ParentId,
-                        ParentChunkIndex = first.ParentChunkIndex,
-                        ParentText = first.ParentText,
-                        Text = first.ParentText,
-                        Score = group.Max(x => x.Score)
-                    };
-                })
-                .ToList();
-
-            if (parentChunks.Count == 0)
-            {
-                throw new InvalidOperationException(
-                    $"No valid parent chunks found for test case {testCase.Id}.");
-            }
-
-            Console.WriteLine(
-                $"TestCase: {testCase.Id} | Child chunks: {selectedChunks.Count} | Parent chunks: {parentChunks.Count}");
-
-            // Step 9: Generate answer using parent context
-            var parentGeneratedAnswer =
-                await _chatCompletionService.GenerateAnswerAsync(
-                    testCase.Question,
-                    parentChunks);
-
-            stopwatch.Stop();
-
-            var responseTimeMilliseconds =
-                stopwatch.Elapsed.TotalMilliseconds;
-
-            // Step 10: Prepare parent context
-            var parentContextText = string.Join(
-                "\n\n",
-                parentChunks.Select(x => x.Text));
-
-            // Step 11: Evaluate parent-context faithfulness
-            var parentFaithfulnessResult =
-                await _faithfulnessEvaluationService.EvaluateAsync(
-                    testCase.Question,
-                    parentContextText,
-                    parentGeneratedAnswer);
-
-            // Step 12: Evaluate parent-context answer relevance
-            var parentAnswerRelevanceResult =
-                await _answerRelevanceEvaluationService.EvaluateAsync(
-                    testCase.Question,
-                    parentGeneratedAnswer);
-
-            // ==========================================
-            // RETRIEVAL METRICS
-            // ==========================================
-
-            // Step 13: Calculate retrieval metrics
-            var precision =
-                _retrievalEvaluationService.CalculatePrecisionAtK(
-                    selectedChunks,
-                    testCase.ExpectedSourceFile,
-                    testCase.ExpectedChunkIndexes);
-
-            var recall =
-                _retrievalEvaluationService.CalculateRecallAtK(
-                    selectedChunks,
-                    testCase.ExpectedSourceFile,
-                    testCase.ExpectedChunkIndexes);
-
-            // ==========================================
-            // CREATE EVALUATION RESULT
-            // ==========================================
-
-            // Step 14: Create individual evaluation result
-            var evaluationResult = new EvaluationResult
-            {
-                ResponseTimeMilliseconds = responseTimeMilliseconds,
-                TestCaseId = testCase.Id,
-                Question = testCase.Question,
-
-                RetrievedChunkIndexes = selectedChunks
-                    .Select(x => x.ChunkIndex)
-                    .ToList(),
-
-                PrecisionAtK = precision,
-                RecallAtK = recall,
-                RetrievedChunks = selectedChunks,
-
-                // Child-context results
-                GeneratedAnswer = generatedAnswer,
-                IsFaithful = faithfulnessResult.IsFaithful,
-                FaithfulnessReason = faithfulnessResult.Reason,
-                IsAnswerRelevant = answerRelevanceResult.IsRelevant,
-                AnswerRelevanceReason = answerRelevanceResult.Reason,
-
-                // Parent-context results
-                ParentGeneratedAnswer = parentGeneratedAnswer,
-                ParentIsFaithful = parentFaithfulnessResult.IsFaithful,
-                ParentFaithfulnessReason = parentFaithfulnessResult.Reason,
-                ParentIsAnswerRelevant = parentAnswerRelevanceResult.IsRelevant,
-                ParentAnswerRelevanceReason = parentAnswerRelevanceResult.Reason
-            };
-
-            // Step 15: Perform automatic failure analysis
-            evaluationResult.FailureAnalysis =
-                _failureAnalyzer.Analyze(evaluationResult);
-
-            results.Add(evaluationResult);
         }
 
-        // ==========================================
-        // AGGREGATE EVALUATION REPORT
-        // ==========================================
+        var summaries = modes
+            .Select(mode => Summarize(mode, results.Where(r => r.RerankingMode == mode).ToList()))
+            .OrderByDescending(s => s.AverageRecallAtK)
+            .ThenByDescending(s => s.MeanReciprocalRank)
+            .ThenBy(s => s.ResponseLatency.AverageMs)
+            .ToList();
 
-        // Step 16: Aggregate individual evaluation results
-        var report = new AggregateEvaluationReport
+        return new AggregateEvaluationReport
         {
-            TotalTestCases = results.Count,
-
-            AverageResponseTimeMilliseconds = results.Count > 0 ? results.Average(x => x.ResponseTimeMilliseconds) : 0,
-
-            AveragePrecisionAtK = results.Count > 0
-                ? results.Average(x => x.PrecisionAtK)
-                : 0,
-
-            AverageRecallAtK = results.Count > 0
-                ? results.Average(x => x.RecallAtK)
-                : 0,
-
-            RelevantAnswerCount = results.Count(x => x.IsAnswerRelevant),
-
-            FailureCaseCount = results.Count(
-                x => x.FailureAnalysis.HasFailure),
-
-            FaithfulnessEvaluatedCount = results.Count(
-                x => x.IsFaithful.HasValue),
-
-            FaithfulAnswerCount = results.Count(
-                x => x.IsFaithful == true),
-
-            FaithfulnessRate = results.Any(x => x.IsFaithful.HasValue)
-                ? results.Count(x => x.IsFaithful == true) * 100.0 /
-                  results.Count(x => x.IsFaithful.HasValue)
-                : 0,
-
-            AnswerRelevanceRate = results.Count > 0
-                ? results.Count(x => x.IsAnswerRelevant) * 100.0 / results.Count
-                : 0,
-
-            RetrievalPrecisionWarningCount = results
-                .SelectMany(x => x.FailureAnalysis.Findings)
-                .Count(x => x.Category == "Retrieval Precision"),
-
-            RetrievalRecallWarningCount = results
-                .SelectMany(x => x.FailureAnalysis.Findings)
-                .Count(x => x.Category == "Retrieval Recall"),
-
-            PassedCaseCount = results.Count(
-                x => x.FailureAnalysis.Status == "Passed"),
-
-            WarningCaseCount = results.Count(
-                x => x.FailureAnalysis.Status == "Warning"),
-
-            PassRate = results.Count > 0
-                ? results.Count(x => x.FailureAnalysis.Status == "Passed")
-                    * 100.0 / results.Count
-                : 0,
-
-            WarningRate = results.Count > 0
-                ? results.Count(x => x.FailureAnalysis.Status == "Warning")
-                    * 100.0 / results.Count
-                : 0,
-
-            FailureRate = results.Count > 0
-                ? results.Count(x => x.FailureAnalysis.Status == "Failed")
-                    * 100.0 / results.Count
-                : 0,
-
+            TotalTestCases = testCases.Count,
+            GeneratorProvider = $"{_generator.ProviderName} ({_generator.ModelName})",
+            JudgeProvider = $"{_judge.ProviderName} ({_judge.ModelName})",
+            Settings = new Dictionary<string, object?>
+            {
+                ["TopK"] = request.TopK,
+                ["CandidateK"] = settings.CandidateK ?? _pipeline.Options.CandidateK,
+                ["RerankCandidateK"] = settings.RerankCandidateK ?? _pipeline.Options.RerankCandidateK,
+                ["QueryRewriting"] = settings.EnableQueryRewriting ?? _pipeline.Options.EnableQueryRewriting,
+                ["KeywordSearch"] = settings.UseKeywordSearch ?? true,
+                ["ParentContext"] = useParent,
+                ["Rrf"] = _pipeline.Options.Rrf,
+                ["MinVectorScore"] = _pipeline.Options.MinVectorScore,
+                ["RetrievalOnly"] = request.RetrievalOnly
+            },
+            Summaries = summaries,
+            BestRetrievalMode = summaries.Count > 1 ? summaries[0].RerankingMode : null,
+            CandidateRetrievalLatency = LatencyStats.From(candidateLatencies),
             IndividualResults = results
         };
+    }
 
-        return report;
+    private async Task<EvaluationResult> EvaluateModeAsync(
+        EvaluationTestCase testCase,
+        CandidateSet candidates,
+        double retrievalMs,
+        double candidateRecall,
+        string mode,
+        EvaluationRequest request,
+        RetrievalSettings settings,
+        bool useParent,
+        CancellationToken cancellationToken)
+    {
+        var rerank = await _pipeline.RerankAsync(
+            candidates,
+            settings with { RerankingMode = mode },
+            cancellationToken);
+
+        var selected = rerank.Chunks;
+
+        var metrics = _retrievalEvaluationService.Calculate(
+            selected,
+            testCase.ExpectedRelevantChunks,
+            request.TopK);
+
+        var result = new EvaluationResult
+        {
+            TestCaseId = testCase.Id,
+            Question = testCase.Question,
+            SearchQuery = candidates.SearchQuery,
+            RerankingMode = mode,
+            AppliedRerankingMode = rerank.AppliedMode,
+            RerankFellBack = rerank.FellBack,
+            RerankError = rerank.Error,
+            RetrievedChunkIndexes = selected.Select(x => x.ChunkIndex).ToList(),
+            RetrievedChunks = selected,
+            PrecisionAtK = metrics.PrecisionAtK,
+            RecallAtK = metrics.RecallAtK,
+            HitRateAtK = metrics.HitRateAtK,
+            MrrAtK = metrics.MrrAtK,
+            NdcgAtK = metrics.NdcgAtK,
+            CandidateRecall = candidateRecall,
+            CandidateCount = candidates.Candidates.Count,
+            RetrievalMilliseconds = Math.Round(retrievalMs, 1),
+            RerankMilliseconds = Math.Round(rerank.ElapsedMilliseconds, 1),
+            StageTimings = candidates.Timings
+                .Where(t => !t.Key.StartsWith("Rerank:", StringComparison.Ordinal))
+                .ToDictionary(t => t.Key, t => Math.Round(t.Value, 1))
+        };
+
+        result.StageTimings[$"Rerank:{mode}"] = result.RerankMilliseconds;
+
+        if (!request.RetrievalOnly && selected.Count > 0)
+        {
+            result.Answer = await EvaluateAnswerAsync(
+                testCase, selected, useParent, cancellationToken);
+
+            if (request.CompareContextStrategies)
+            {
+                result.AlternateAnswer = await EvaluateAnswerAsync(
+                    testCase, selected, !useParent, cancellationToken);
+            }
+
+            result.GenerationMilliseconds = Math.Round(result.Answer.GenerationMilliseconds, 1);
+            result.StageTimings["Generation"] = result.GenerationMilliseconds;
+        }
+
+        result.ResponseTimeMilliseconds = Math.Round(
+            result.RetrievalMilliseconds + result.RerankMilliseconds + result.GenerationMilliseconds, 1);
+
+        result.FailureAnalysis = _failureAnalyzer.Analyze(
+            result,
+            testCase.ExpectedRelevantChunks.Count,
+            request.TopK);
+
+        return result;
+    }
+
+    private async Task<AnswerEvaluation> EvaluateAnswerAsync(
+        EvaluationTestCase testCase,
+        List<RetrievedChunk> selected,
+        bool useParent,
+        CancellationToken cancellationToken)
+    {
+        var context = _pipeline.BuildContext(
+            selected,
+            new RetrievalSettings { UseParentContext = useParent });
+
+        var timer = Stopwatch.StartNew();
+
+        var answer = await GenerateAnswerSafeAsync(testCase.Question, context, cancellationToken);
+
+        var generationMs = timer.Elapsed.TotalMilliseconds;
+
+        var contextWords = context.Sum(c => c.Text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length);
+
+        // Never send an error message to the judges: a lenient judge can rate it
+        // "faithful"/"correct" and silently inflate the metrics.
+        if (AnswerHeuristics.IsGenerationFailure(answer))
+        {
+            return new AnswerEvaluation
+            {
+                ContextStrategy = useParent ? "Parent" : "Child",
+                ContextChunkCount = context.Count,
+                ContextWordCount = contextWords,
+                GeneratedAnswer = answer,
+                FaithfulnessReason = "Not evaluated: answer generation failed.",
+                AnswerRelevanceReason = "Not evaluated: answer generation failed.",
+                GenerationMilliseconds = generationMs
+            };
+        }
+
+        var contextText = PromptTemplates.BuildContext(context);
+
+        // Judges are independent; run them concurrently.
+        var faithfulnessTask = _faithfulnessEvaluationService.EvaluateAsync(
+            testCase.Question, contextText, answer, cancellationToken);
+
+        var relevanceTask = _answerRelevanceEvaluationService.EvaluateAsync(
+            testCase.Question, answer, testCase.ExpectedAnswer, cancellationToken);
+
+        await Task.WhenAll(faithfulnessTask, relevanceTask);
+
+        var faithfulness = faithfulnessTask.Result;
+        var relevance = relevanceTask.Result;
+
+        return new AnswerEvaluation
+        {
+            ContextStrategy = useParent ? "Parent" : "Child",
+            ContextChunkCount = context.Count,
+            ContextWordCount = contextWords,
+            GeneratedAnswer = answer,
+            IsAbstention = AnswerHeuristics.IsAbstention(answer),
+            IsFaithful = faithfulness.IsFaithful,
+            FaithfulnessScore = faithfulness.Score,
+            UnsupportedClaims = faithfulness.UnsupportedClaims,
+            FaithfulnessReason = faithfulness.Reason,
+            IsAnswerRelevant = relevance.IsRelevant,
+            IsAnswerCorrect = relevance.IsCorrect,
+            AnswerRelevanceReason = relevance.Reason,
+            GenerationMilliseconds = generationMs
+        };
+    }
+
+    private async Task<string> GenerateAnswerSafeAsync(
+        string question,
+        List<RetrievedChunk> context,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await _generator.GenerateAnswerAsync(question, context, cancellationToken);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogError(ex, "Answer generation failed during evaluation.");
+            return $"{AnswerHeuristics.GenerationFailedPrefix} {ex.Message}]";
+        }
+    }
+
+    private static ModeSummary Summarize(string mode, List<EvaluationResult> results)
+    {
+        var answers = results.Select(r => r.Answer).Where(a => a != null).Cast<AnswerEvaluation>().ToList();
+        var alternates = results.Select(r => r.AlternateAnswer).Where(a => a != null).Cast<AnswerEvaluation>().ToList();
+
+        return new ModeSummary
+        {
+            RerankingMode = mode,
+            TestCases = results.Count,
+            RerankFallbackCount = results.Count(r => r.RerankFellBack),
+
+            AveragePrecisionAtK = Avg(results, r => r.PrecisionAtK),
+            AverageRecallAtK = Avg(results, r => r.RecallAtK),
+            HitRateAtK = Avg(results, r => r.HitRateAtK),
+            MeanReciprocalRank = Avg(results, r => r.MrrAtK),
+            AverageNdcgAtK = Avg(results, r => r.NdcgAtK),
+            AverageCandidateRecall = Avg(results, r => r.CandidateRecall),
+
+            FaithfulnessEvaluatedCount = answers.Count(a => a.IsFaithful.HasValue),
+            FaithfulnessRate = Rate(answers, a => a.IsFaithful),
+            AverageFaithfulnessScore = answers.Any(a => a.FaithfulnessScore.HasValue)
+                ? Math.Round(answers.Where(a => a.FaithfulnessScore.HasValue).Average(a => a.FaithfulnessScore!.Value), 4)
+                : null,
+            AnswerRelevanceRate = Rate(answers, a => a.IsAnswerRelevant),
+            AnswerCorrectnessRate = Rate(answers, a => a.IsAnswerCorrect),
+            AbstentionRate = answers.Count > 0
+                ? Math.Round(answers.Count(a => a.IsAbstention) * 100.0 / answers.Count, 2)
+                : null,
+
+            ChildContextFaithfulnessRate = Rate(alternates, a => a.IsFaithful),
+            ChildContextAnswerRelevanceRate = Rate(alternates, a => a.IsAnswerRelevant),
+            ChildContextAnswerCorrectnessRate = Rate(alternates, a => a.IsAnswerCorrect),
+
+            ResponseLatency = LatencyStats.From(results.Select(r => r.ResponseTimeMilliseconds)),
+            RerankLatency = LatencyStats.From(results.Select(r => r.RerankMilliseconds)),
+            GenerationLatency = LatencyStats.From(answers.Select(a => a.GenerationMilliseconds)),
+
+            PassedCaseCount = results.Count(r => r.FailureAnalysis.Status == "Passed"),
+            WarningCaseCount = results.Count(r => r.FailureAnalysis.Status == "Warning"),
+            FailureCaseCount = results.Count(r => r.FailureAnalysis.Status == "Failed"),
+            PassRate = results.Count > 0
+                ? Math.Round(results.Count(r => r.FailureAnalysis.Status == "Passed") * 100.0 / results.Count, 2)
+                : 0
+        };
+    }
+
+    private static double Avg(List<EvaluationResult> results, Func<EvaluationResult, double> selector) =>
+        results.Count > 0 ? Math.Round(results.Average(selector), 4) : 0;
+
+    /// <summary>Percentage of evaluated (non-null) judgements that are true; null when none were evaluated.</summary>
+    private static double? Rate(List<AnswerEvaluation> answers, Func<AnswerEvaluation, bool?> selector)
+    {
+        var evaluated = answers.Select(selector).Where(v => v.HasValue).ToList();
+
+        return evaluated.Count > 0
+            ? Math.Round(evaluated.Count(v => v == true) * 100.0 / evaluated.Count, 2)
+            : null;
+    }
+
+    private async Task<List<EvaluationTestCase>> LoadTestCasesAsync(
+        EvaluationRequest request,
+        CancellationToken cancellationToken)
+    {
+        var datasetPath = Path.Combine(_environment.ContentRootPath, "Evaluation", "rag-test-dataset.json");
+
+        var json = await File.ReadAllTextAsync(datasetPath, cancellationToken);
+
+        var testCases = JsonSerializer.Deserialize<List<EvaluationTestCase>>(
+            json,
+            new JsonSerializerOptions { PropertyNameCaseInsensitive = true }) ?? [];
+
+        if (request.TestCaseIds is { Count: > 0 })
+            testCases = testCases.Where(x => request.TestCaseIds.Contains(x.Id)).ToList();
+
+        return testCases;
     }
 }

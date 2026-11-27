@@ -6,11 +6,21 @@ namespace DocumentRAG.Services;
 
 public class TextChunker : ITextChunker
 {
-    private const int ParentChunkSize = 800;
+    private readonly int ParentChunkSize;
 
-    private const int ChildChunkSize = 200;
+    private readonly int ChildChunkSize;
 
-    private const int OverlapSize = 40;
+    private readonly int OverlapSize;
+
+    public TextChunker(Microsoft.Extensions.Options.IOptions<DocumentRAG.Models.Options.RagOptions> options)
+    {
+        var chunking = options.Value.Chunking;
+
+        ParentChunkSize = Math.Max(50, chunking.ParentChunkWords);
+        ChildChunkSize = Math.Clamp(chunking.ChildChunkWords, 20, ParentChunkSize);
+        // Overlap must be smaller than the child size or the loop never advances.
+        OverlapSize = Math.Clamp(chunking.ChildOverlapWords, 0, ChildChunkSize - 1);
+    }
 
     public List<DocumentChunk> ChunkText(string text)
     {

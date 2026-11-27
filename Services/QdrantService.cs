@@ -1,21 +1,32 @@
 ﻿using System.Net.Http.Json;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using DocumentRAG.Models;
+using DocumentRAG.Models.Options;
 using DocumentRAG.Services.Interfaces;
+using Microsoft.Extensions.Options;
 
 namespace DocumentRAG.Services;
 
 public class QdrantService : IQdrantService
 {
     private readonly HttpClient _httpClient;
+    private readonly ILogger<QdrantService> _logger;
+    private readonly RagOptions _ragOptions;
+    private readonly string _collection;
 
-    private const float MinimumSimilarityScore = 0.50f;
-
-    public QdrantService(HttpClient httpClient)
+    public QdrantService(
+        HttpClient httpClient,
+        IOptions<RagOptions> ragOptions,
+        IOptions<QdrantOptions> qdrantOptions,
+        ILogger<QdrantService> logger)
     {
         _httpClient = httpClient;
+        _logger = logger;
+        _ragOptions = ragOptions.Value;
+        _collection = qdrantOptions.Value.CollectionName;
     }
+
+    private string Path(string suffix) => $"collections/{_collection}/{suffix}";
 
     public async Task DeleteDocumentChunksAsync(Guid documentId)
     {
@@ -23,218 +34,130 @@ public class QdrantService : IQdrantService
         {
             filter = new
             {
-                must = new[]
-                {
-                new
-                {
-                    key = "documentId",
-                    match = new
-                    {
-                        value = documentId
-                    }
-                }
-            }
+                must = new[] { MatchValue("documentId", documentId.ToString()) }
             }
         };
 
         var response = await _httpClient.PostAsJsonAsync(
-            "collections/documents/points/delete?wait=true",
+            Path("points/delete?wait=true"),
             request);
 
         response.EnsureSuccessStatusCode();
     }
 
-
-
-
     public async Task<List<RetrievedChunk>> SearchSimilarChunksAsync(
-     float[] queryEmbedding,
-     int topK = 3,
-     Guid? documentId = null,
-     float? minimumSimilarityScore = null)
+        float[] queryEmbedding,
+        int topK = 3,
+        Guid? documentId = null,
+        float? minimumSimilarityScore = null,
+        CancellationToken cancellationToken = default)
     {
+        var threshold = minimumSimilarityScore ?? _ragOptions.MinVectorScore;
 
-        var effectiveThreshold =
-    minimumSimilarityScore ?? MinimumSimilarityScore;
-
-        object? filter = null;
-
-        // 1. Apply document filter only when documentId is provided
-        if (documentId.HasValue)
-        {
-            filter = new
-            {
-                must = new[]
-                {
-                new
-                {
-                    key = "documentId",
-                    match = new
-                    {
-                        value = documentId.Value.ToString()
-                    }
-                }
-            }
-            };
-        }
-
-        // 2. Create Qdrant search request
         var request = new
         {
             vector = queryEmbedding,
             limit = topK,
-            filter,
+            filter = documentId.HasValue
+                ? new { must = new[] { MatchValue("documentId", documentId.Value.ToString()) } }
+                : null,
+            // Let Qdrant apply the threshold server-side.
+            score_threshold = threshold,
             with_payload = true,
             with_vector = false
         };
 
-        // 3. Execute vector search
         var response = await _httpClient.PostAsJsonAsync(
-            "collections/documents/points/search",
-            request);
+            Path("points/search"),
+            request,
+            cancellationToken);
 
         response.EnsureSuccessStatusCode();
 
         var result = await response.Content
-            .ReadFromJsonAsync<QdrantSearchResponse>();
+            .ReadFromJsonAsync<QdrantSearchResponse>(cancellationToken);
 
         if (result?.Result == null)
             return [];
 
-        Console.WriteLine(
-            $"Search document filter: {documentId?.ToString() ?? "All documents"}");
+        var chunks = new List<RetrievedChunk>();
+        var skippedLegacy = 0;
 
-        Console.WriteLine(
-      $"Minimum similarity threshold: {effectiveThreshold}");
-
-        var filteredChunks = new List<RetrievedChunk>();
-
-        // 4. Process Qdrant results
         foreach (var point in result.Result)
         {
-            Console.WriteLine(
-                $"File: {point.Payload.FileName}, " +
-                $"Chunk: {point.Payload.ChunkIndex}, " +
-                $"Score: {point.Score}, " +
-                $"Passed: {point.Score >= MinimumSimilarityScore}");
+            var chunk = ToChunk(point.Payload, point.Score);
 
-            // 5. Apply similarity threshold
-            if (point.Score < effectiveThreshold)
-                continue;
-
-            // 6. Validate parent metadata
-            if (!Guid.TryParse(point.Payload.ParentId, out var parentId) ||
-                string.IsNullOrWhiteSpace(point.Payload.ParentText))
+            if (chunk == null)
             {
-                Console.WriteLine(
-                    $"Skipping legacy vector result. " +
-                    $"File: {point.Payload.FileName}, " +
-                    $"Chunk: {point.Payload.ChunkIndex}");
-
+                skippedLegacy++;
                 continue;
             }
 
-            // 7. Create retrieved chunk
-            filteredChunks.Add(new RetrievedChunk
-            {
-                DocumentId = Guid.Parse(point.Payload.DocumentId),
-                DocumentHash = point.Payload.DocumentHash,
-                FileName = point.Payload.FileName,
-                ChunkIndex = point.Payload.ChunkIndex,
-                Text = point.Payload.Text,
-                Score = point.Score,
-
-                // Parent information
-                ParentId = parentId,
-                ParentChunkIndex = point.Payload.ParentChunkIndex,
-                ParentText = point.Payload.ParentText
-            });
+            chunk.VectorScore = point.Score;
+            chunk.VectorRank = chunks.Count + 1;
+            chunks.Add(chunk);
         }
 
-        Console.WriteLine(
-            $"Chunks after threshold and parent metadata filtering: {filteredChunks.Count}");
+        _logger.LogInformation(
+            "Vector search: {Count} hits >= {Threshold} (top score {Top:F3}, skipped legacy {Legacy}).",
+            chunks.Count,
+            threshold,
+            chunks.FirstOrDefault()?.Score ?? 0,
+            skippedLegacy);
 
-        return filteredChunks;
+        return chunks;
     }
-
 
     public async Task<bool> DocumentExistsAsync(string documentHash)
     {
         var request = new
         {
-            filter = new
-            {
-                must = new[]
-                {
-                    new
-                    {
-                        key = "documentHash",
-                        match = new { value = documentHash }
-                    }
-                }
-            },
+            filter = new { must = new[] { MatchValue("documentHash", documentHash) } },
             limit = 1,
             with_payload = false,
             with_vector = false
         };
 
-        var response = await _httpClient.PostAsJsonAsync(
-            "collections/documents/points/scroll",
-            request);
+        var response = await _httpClient.PostAsJsonAsync(Path("points/scroll"), request);
 
         response.EnsureSuccessStatusCode();
 
-        var result = await response.Content.ReadFromJsonAsync<ScrollResponse>();
+        var result = await response.Content.ReadFromJsonAsync<JsonElement>();
 
-        return result?.Result?.Points?.Count > 0;
+        return result.GetProperty("result").GetProperty("points").GetArrayLength() > 0;
     }
 
     public async Task<Guid?> GetDocumentIdByFileNameAsync(string fileName)
     {
         var request = new
         {
-            filter = new
-            {
-                must = new[]
-                {
-                new
-                {
-                    key = "fileName",
-                    match = new { value = fileName }
-                }
-            }
-            },
+            filter = new { must = new[] { MatchValue("fileName", fileName) } },
             limit = 1,
             with_payload = true,
             with_vector = false
         };
 
-        var response = await _httpClient.PostAsJsonAsync(
-            "collections/documents/points/scroll",
-            request);
+        var response = await _httpClient.PostAsJsonAsync(Path("points/scroll"), request);
 
         if (!response.IsSuccessStatusCode)
         {
-            var errorMessage =
-                await response.Content.ReadAsStringAsync();
+            var errorMessage = await response.Content.ReadAsStringAsync();
 
             throw new HttpRequestException(
-                $"Qdrant scroll failed. " +
-                $"Status: {(int)response.StatusCode}. " +
-                $"Response: {errorMessage}");
+                $"Qdrant scroll failed. Status: {(int)response.StatusCode}. Response: {errorMessage}");
         }
 
-        var result = await response.Content.ReadFromJsonAsync<ScrollResponse>();
+        var result = await response.Content.ReadFromJsonAsync<JsonElement>();
 
-        var point = result?.Result?.Points?.FirstOrDefault();
+        var points = result.GetProperty("result").GetProperty("points");
 
-        if (point == null)
+        if (points.GetArrayLength() == 0)
             return null;
 
-        return point.Payload.DocumentId;
+        var id = points[0].GetProperty("payload").GetProperty("documentId").GetString();
+
+        return Guid.TryParse(id, out var documentId) ? documentId : null;
     }
-
-
 
     public async Task StoreChunksAsync(
         Guid documentId,
@@ -244,8 +167,7 @@ public class QdrantService : IQdrantService
         float[][] embeddings)
     {
         if (chunks.Count != embeddings.Length)
-            throw new ArgumentException(
-                "Chunk count and embedding count must match.");
+            throw new ArgumentException("Chunk count and embedding count must match.");
 
         var points = chunks.Select((chunk, index) => new
         {
@@ -259,199 +181,215 @@ public class QdrantService : IQdrantService
                 documentId = documentId.ToString(),
                 documentHash,
                 fileName,
-
-                // Child information
                 chunkIndex = chunk.ChunkIndex,
                 text = chunk.Text,
-
-                // Parent information
+                wordCount = chunk.WordCount,
                 parentId = chunk.ParentId.ToString(),
                 parentChunkIndex = chunk.ParentChunkIndex,
                 parentText = chunk.ParentText
             }
         }).ToArray();
 
-        var request = new { points };
+        // Upsert in batches so large documents do not create one huge request.
+        foreach (var batch in points.Chunk(128))
+        {
+            var response = await _httpClient.PutAsJsonAsync(
+                Path("points?wait=true"),
+                new { points = batch });
 
-        var response = await _httpClient.PutAsJsonAsync(
-            "collections/documents/points?wait=true",
-            request);
-
-        response.EnsureSuccessStatusCode();
+            response.EnsureSuccessStatusCode();
+        }
     }
 
-
-
-
+    /// <summary>
+    /// Keyword retrieval with real BM25 ranking.
+    /// Qdrant's full-text index finds candidate points that contain any query term;
+    /// BM25 (with collection-level document frequencies from the count API) ranks them.
+    /// The previous implementation ranked by raw matched-term count over an unordered scroll,
+    /// so with more than 100 matches the best chunks could be missed entirely.
+    /// </summary>
     public async Task<List<RetrievedChunk>> SearchKeywordChunksAsync(
         string question,
         int topK = 3,
-        Guid? documentId = null)
+        Guid? documentId = null,
+        CancellationToken cancellationToken = default)
     {
-        // 1. Remove common words
-        var stopWords = new HashSet<string>
-    {
-        "what", "are", "the", "for", "is",
-        "a", "an", "of", "to", "in",
-        "how", "do", "does", "should",
-        "can", "when", "who", "and"
-    };
+        var terms = TextTokenizer.QueryTerms(question);
 
-        // 2. Extract meaningful search terms
-        var searchTerms = question
-            .ToLowerInvariant()
-            .Split(
-                new[] { ' ', '\t', '\r', '\n', '.', ',', '?', '!' },
-                StringSplitOptions.RemoveEmptyEntries)
-            .Where(term => !stopWords.Contains(term))
-            .Distinct()
-            .ToList();
+        if (terms.Count == 0)
+            return [];
 
-        if (searchTerms.Count == 0)
-            return new List<RetrievedChunk>();
+        var must = new List<object>();
 
-        // 3. Create Qdrant keyword conditions
-        var shouldConditions = searchTerms
-            .Select(term => (object)new
-            {
-                key = "text",
-                match = new { text = term }
-            })
-            .ToList();
-
-        var mustConditions = new List<object>();
-
-        // 4. Apply optional document filter
         if (documentId.HasValue)
-        {
-            mustConditions.Add(new
-            {
-                key = "documentId",
-                match = new
-                {
-                    value = documentId.Value.ToString()
-                }
-            });
-        }
+            must.Add(MatchValue("documentId", documentId.Value.ToString()));
 
         var request = new
         {
             filter = new
             {
-                must = mustConditions,
-                should = shouldConditions
+                must,
+                should = terms.Select(term => (object)new { key = "text", match = new { text = term } }).ToList()
             },
-            limit = 100,
+            limit = _ragOptions.Bm25.MaxScrollPoints,
             with_payload = true,
             with_vector = false
         };
 
-        // 5. Execute Qdrant scroll
         var response = await _httpClient.PostAsJsonAsync(
-            "collections/documents/points/scroll",
-            request);
+            Path("points/scroll"),
+            request,
+            cancellationToken);
 
         response.EnsureSuccessStatusCode();
 
-        var result = await response.Content
-            .ReadFromJsonAsync<JsonElement>();
+        var result = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken);
 
-        var points = result
-            .GetProperty("result")
-            .GetProperty("points");
+        var points = result.GetProperty("result").GetProperty("points");
 
-        var chunks = new List<RetrievedChunk>();
+        var candidates = new List<(RetrievedChunk Chunk, List<string> Tokens)>();
 
-        // 6. Process every matching chunk
         foreach (var point in points.EnumerateArray())
         {
-            var payload = point.GetProperty("payload");
+            var payload = point.GetProperty("payload").Deserialize<QdrantSearchPayload>(JsonOptions);
 
-            // Skip legacy chunks without parent metadata
-            if (!payload.TryGetProperty("parentId", out var parentIdElement) ||
-                !payload.TryGetProperty("parentChunkIndex", out var parentIndexElement) ||
-                !payload.TryGetProperty("parentText", out var parentTextElement))
-            {
-                Console.WriteLine(
-                    "Skipping legacy chunk without parent metadata.");
+            var chunk = payload == null ? null : ToChunk(payload, 0);
 
+            if (chunk == null)
                 continue;
-            }
 
-            var text = payload
-                .GetProperty("text")
-                .GetString() ?? string.Empty;
-
-            var lowerText = text.ToLowerInvariant();
-            var contentTerms = Regex
-                .Matches(lowerText, @"\b[\p{L}\p{N}]+\b")
-                .Cast<Match>()
-                .Select(match => match.Value)
-                .ToHashSet();
-
-            var matchedTerms = searchTerms.Count(
-                term => contentTerms.Contains(term));
-
-            // 7. Create retrieved chunk
-            chunks.Add(new RetrievedChunk
-            {
-                DocumentId = Guid.Parse(
-                    payload.GetProperty("documentId").GetString()!),
-
-                DocumentHash = payload
-                    .GetProperty("documentHash").GetString()!,
-
-                FileName = payload
-                    .GetProperty("fileName").GetString()!,
-
-                ChunkIndex = payload
-                    .GetProperty("chunkIndex").GetInt32(),
-
-                Text = text,
-
-                Score = matchedTerms,
-
-                // Parent information
-                ParentId = Guid.Parse(parentIdElement.GetString()!),
-
-                ParentChunkIndex = parentIndexElement.GetInt32(),
-
-                ParentText = parentTextElement.GetString()!
-            });
+            candidates.Add((chunk, TextTokenizer.Tokenize(chunk.Text)));
         }
 
-        // 8. Sort by keyword match count
-        var rankedChunks = chunks
-            .OrderByDescending(chunk => chunk.Score)
+        if (candidates.Count == 0)
+            return [];
+
+        // Collection statistics for IDF. Fall back to candidate-set statistics if counting fails.
+        var (totalDocs, documentFrequencies) =
+            await GetTermStatisticsAsync(terms, must, candidates.Select(c => c.Tokens).ToList(), cancellationToken);
+
+        var averageLength = candidates.Average(c => c.Tokens.Count);
+        var k1 = _ragOptions.Bm25.K1;
+        var b = _ragOptions.Bm25.B;
+
+        foreach (var (chunk, tokens) in candidates)
+        {
+            var termFrequencies = tokens
+                .GroupBy(t => t)
+                .ToDictionary(g => g.Key, g => g.Count());
+
+            double score = 0;
+
+            foreach (var term in terms)
+            {
+                if (!termFrequencies.TryGetValue(term, out var tf))
+                    continue;
+
+                var df = Math.Max(1, documentFrequencies.GetValueOrDefault(term, 1));
+                var idf = Math.Log(1 + (totalDocs - df + 0.5) / (df + 0.5));
+                var norm = tf * (k1 + 1) / (tf + k1 * (1 - b + b * tokens.Count / averageLength));
+
+                score += idf * norm;
+            }
+
+            chunk.Score = (float)score;
+            chunk.KeywordScore = (float)score;
+        }
+
+        var ranked = candidates
+            .Select(c => c.Chunk)
+            .Where(c => c.Score > 0)
+            .OrderByDescending(c => c.Score)
             .Take(topK)
             .ToList();
 
-        Console.WriteLine(
-            $"Keyword search returned {rankedChunks.Count} chunks.");
+        for (var i = 0; i < ranked.Count; i++)
+            ranked[i].KeywordRank = i + 1;
 
-        return rankedChunks;
+        _logger.LogInformation(
+            "Keyword (BM25) search: terms [{Terms}], {Candidates} candidates, returned {Count}.",
+            string.Join(", ", terms),
+            candidates.Count,
+            ranked.Count);
+
+        return ranked;
     }
 
-
-    private class ScrollResponse
+    private async Task<(long TotalDocs, Dictionary<string, long> DocumentFrequencies)> GetTermStatisticsAsync(
+        List<string> terms,
+        List<object> must,
+        List<List<string>> candidateTokens,
+        CancellationToken cancellationToken)
     {
-        public ScrollResult? Result { get; set; }
+        try
+        {
+            var totalTask = CountAsync(must, cancellationToken);
+
+            var termTasks = terms.ToDictionary(
+                term => term,
+                term => CountAsync(
+                    [.. must, new { key = "text", match = new { text = term } }],
+                    cancellationToken));
+
+            await Task.WhenAll(termTasks.Values.Append(totalTask));
+
+            return (totalTask.Result, termTasks.ToDictionary(kv => kv.Key, kv => kv.Value.Result));
+        }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException or KeyNotFoundException)
+        {
+            _logger.LogWarning(ex, "Qdrant count failed; using candidate-set BM25 statistics.");
+
+            var sets = candidateTokens.Select(t => t.ToHashSet()).ToList();
+
+            return (
+                sets.Count,
+                terms.ToDictionary(term => term, term => (long)sets.Count(s => s.Contains(term))));
+        }
     }
 
-    private class ScrollResult
+    private async Task<long> CountAsync(List<object> must, CancellationToken cancellationToken)
     {
-        public List<ScrollPoint>? Points { get; set; }
+        var response = await _httpClient.PostAsJsonAsync(
+            Path("points/count"),
+            new { filter = new { must }, exact = true },
+            cancellationToken);
+
+        response.EnsureSuccessStatusCode();
+
+        var json = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken);
+
+        return json.GetProperty("result").GetProperty("count").GetInt64();
     }
 
-    private class ScrollPoint
+    private static object MatchValue(string key, string value) =>
+        new { key, match = new { value } };
+
+    /// <summary>Maps a payload to a chunk; returns null for legacy points without parent metadata.</summary>
+    private static RetrievedChunk? ToChunk(QdrantSearchPayload payload, float score)
     {
-        public ScrollPayload Payload { get; set; } = new();
+        if (!Guid.TryParse(payload.ParentId, out var parentId) ||
+            !Guid.TryParse(payload.DocumentId, out var documentId) ||
+            string.IsNullOrWhiteSpace(payload.ParentText))
+        {
+            return null;
+        }
+
+        return new RetrievedChunk
+        {
+            DocumentId = documentId,
+            DocumentHash = payload.DocumentHash,
+            FileName = payload.FileName,
+            ChunkIndex = payload.ChunkIndex,
+            Text = payload.Text,
+            Score = score,
+            ParentId = parentId,
+            ParentChunkIndex = payload.ParentChunkIndex,
+            ParentText = payload.ParentText
+        };
     }
 
-    private class ScrollPayload
-    {
-        public Guid DocumentId { get; set; }
-    }
+    private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
+
     private class QdrantSearchResponse
     {
         public List<QdrantSearchPoint> Result { get; set; } = [];

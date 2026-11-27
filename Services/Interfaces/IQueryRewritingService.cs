@@ -2,7 +2,6 @@
 {
     public interface IQueryRewritingService
     {
-        Task<string> RewriteQueryAsync(string question);
-
+        Task<string> RewriteQueryAsync(string question, CancellationToken cancellationToken = default);
     }
 }

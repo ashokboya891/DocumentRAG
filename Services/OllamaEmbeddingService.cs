@@ -1,16 +1,24 @@
 ﻿using System.Net.Http.Json;
 using System.Text.Json.Serialization;
+using DocumentRAG.Models.Options;
 using DocumentRAG.Services.Interfaces;
+using Microsoft.Extensions.Options;
 
 namespace DocumentRAG.Services;
 
 public class OllamaEmbeddingService : IEmbeddingService
 {
     private readonly HttpClient _httpClient;
+    private readonly string _model;
+    private readonly string _keepAlive;
 
-    public OllamaEmbeddingService(HttpClient httpClient)
+    public OllamaEmbeddingService(
+        HttpClient httpClient,
+        IOptions<LlmOptions> options)
     {
         _httpClient = httpClient;
+        _model = options.Value.Ollama.EmbeddingModel;
+        _keepAlive = options.Value.Ollama.KeepAlive;
     }
 
     public async Task<float[][]> GenerateEmbeddingsAsync(
@@ -21,8 +29,9 @@ public class OllamaEmbeddingService : IEmbeddingService
 
         var request = new
         {
-            model = "all-minilm:latest",
-            input = texts
+            model = _model,
+            input = texts,
+            keep_alive = _keepAlive
         };
 
         var response = await _httpClient.PostAsJsonAsync(

@@ -1,67 +1,93 @@
 ﻿using DocumentRAG.Models;
+using DocumentRAG.Models.Options;
 using DocumentRAG.Services.Interfaces;
-
-
-using DocumentRAG.Models;
-using DocumentRAG.Services.Interfaces;
+using Microsoft.Extensions.Options;
 
 namespace DocumentRAG.Services
 {
+    /// <summary>
+    /// Weighted Reciprocal Rank Fusion:
+    ///   score(d) = Σ_lists weight_list / (k + rank_list(d))
+    /// Rank-based, so it needs no normalization between cosine similarity and BM25 scores.
+    /// </summary>
     public class HybridSearchService : IHybridSearchService
     {
-        private const int RankConstant = 60;
+        private readonly RrfOptions _options;
 
-        
-        public List<RetrievedChunk> CombineResults(
-    List<RetrievedChunk> vectorResults,
-    List<RetrievedChunk> keywordResults,
-    int topK = 3)
+        public HybridSearchService(IOptions<RagOptions> options)
         {
-            var scores = new Dictionary<string, (RetrievedChunk Chunk, double Score)>();
+            _options = options.Value.Rrf;
+        }
 
-            AddRankedResults(vectorResults, scores);
-            AddRankedResults(keywordResults, scores);
+        public List<RetrievedChunk> CombineResults(
+            List<RetrievedChunk> vectorResults,
+            List<RetrievedChunk> keywordResults,
+            int topK = 3)
+            => Fuse(
+                [(vectorResults, _options.VectorWeight), (keywordResults, _options.KeywordWeight)],
+                topK);
 
-            return scores.Values
-                .OrderByDescending(x => x.Score)
-                .Take(topK)
-                .Select(x => new RetrievedChunk
+        public List<RetrievedChunk> Fuse(
+            IEnumerable<(List<RetrievedChunk> Results, double Weight)> rankedLists,
+            int topK)
+        {
+            var fused = new Dictionary<string, (RetrievedChunk Chunk, double Score)>();
+
+            foreach (var (results, weight) in rankedLists)
+            {
+                if (weight <= 0)
+                    continue;
+
+                // A chunk can appear twice in one list only by mistake; count its best rank once.
+                var seenInList = new HashSet<string>();
+
+                for (var i = 0; i < results.Count; i++)
                 {
-                    DocumentId = x.Chunk.DocumentId,
-                    DocumentHash = x.Chunk.DocumentHash,
-                    FileName = x.Chunk.FileName,
-                    ChunkIndex = x.Chunk.ChunkIndex,
-                    Text = x.Chunk.Text,
-                    Score = (float)x.Score,
-                    RerankScore = x.Chunk.RerankScore,
+                    var chunk = results[i];
 
-                    // Preserve parent information
-                    ParentId = x.Chunk.ParentId,
-                    ParentChunkIndex = x.Chunk.ParentChunkIndex,
-                    ParentText = x.Chunk.ParentText
+                    if (!seenInList.Add(chunk.Key))
+                        continue;
+
+                    var contribution = weight / (_options.K + i + 1);
+
+                    if (fused.TryGetValue(chunk.Key, out var existing))
+                    {
+                        MergeDiagnostics(existing.Chunk, chunk);
+                        fused[chunk.Key] = (existing.Chunk, existing.Score + contribution);
+                    }
+                    else
+                    {
+                        fused[chunk.Key] = (chunk.Clone(), contribution);
+                    }
+                }
+            }
+
+            return fused.Values
+                .OrderByDescending(x => x.Score)
+                // Tie-break on raw vector similarity, which is the most reliable single signal.
+                .ThenByDescending(x => x.Chunk.VectorScore)
+                .Take(topK)
+                .Select(x =>
+                {
+                    x.Chunk.Score = (float)x.Score;
+                    return x.Chunk;
                 })
                 .ToList();
         }
 
-
-        private static void AddRankedResults(
-            List<RetrievedChunk> results,
-            Dictionary<string, (RetrievedChunk Chunk, double Score)> scores)
+        private static void MergeDiagnostics(RetrievedChunk target, RetrievedChunk source)
         {
-            for (int i = 0; i < results.Count; i++)
-            {
-                var chunk = results[i];
-                var key = $"{chunk.DocumentId}:{chunk.ChunkIndex}";
+            if (source.VectorScore > target.VectorScore)
+                target.VectorScore = source.VectorScore;
 
-                if (!scores.TryGetValue(key, out var existing))
-                {
-                    existing = (chunk, 0);
-                }
+            if (source.KeywordScore > target.KeywordScore)
+                target.KeywordScore = source.KeywordScore;
 
-                existing.Score += 1.0 / (RankConstant + i + 1);
+            if (source.VectorRank > 0 && (target.VectorRank == 0 || source.VectorRank < target.VectorRank))
+                target.VectorRank = source.VectorRank;
 
-                scores[key] = existing;
-            }
+            if (source.KeywordRank > 0 && (target.KeywordRank == 0 || source.KeywordRank < target.KeywordRank))
+                target.KeywordRank = source.KeywordRank;
         }
     }
 }

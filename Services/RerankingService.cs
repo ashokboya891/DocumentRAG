@@ -1,150 +1,192 @@
-﻿
+﻿using System.Text;
 using System.Text.Json;
 using DocumentRAG.Models;
 using DocumentRAG.Services.Interfaces;
 
 namespace DocumentRAG.Services;
 
+/// <summary>
+/// LLM (Gemma 3 by default) pointwise reranker.
+///
+/// Improvements over the original single-prompt version:
+///  * Scores candidates in small batches. A 4B model degrades badly when asked to score
+///    10+ passages in one JSON array, and num_predict could truncate the JSON.
+///  * Uses an integer 0-10 rubric, which small models follow far more consistently than 0.00-1.00.
+///  * Accepts partial results: a missing or malformed score only affects that chunk
+///    (it keeps its retrieval order), instead of discarding the whole rerank.
+///  * Never mutates the caller's chunks, so strategies can be compared on the same candidates.
+/// </summary>
 public class RerankingService : IRerankingService
 {
-    private readonly IChatCompletionService _chatCompletionService;
+    private const int BatchSize = 5;
+    private const int MaxWordsPerChunk = 220;
 
-    public RerankingService(IChatCompletionService chatCompletionService)
+    private readonly IChatCompletionService _chatCompletionService;
+    private readonly ILogger<RerankingService> _logger;
+
+    public RerankingService(
+        IChatCompletionService chatCompletionService,
+        ILogger<RerankingService> logger)
     {
         _chatCompletionService = chatCompletionService;
+        _logger = logger;
     }
 
     public async Task<List<RetrievedChunk>> RerankAsync(
         string question,
         List<RetrievedChunk> chunks,
-        int topK)
+        int topK,
+        CancellationToken cancellationToken = default)
     {
-        if (chunks == null || chunks.Count == 0)
+        if (chunks == null || chunks.Count == 0 || topK <= 0)
             return [];
 
-        if (topK <= 0)
-            return [];
+        var candidates = chunks.Select(c => c.Clone()).ToList();
+        var scores = new float?[candidates.Count];
 
-        var chunksJson = JsonSerializer.Serialize(
-            chunks.Select((chunk, index) => new
-            {
-                Index = index,
-                chunk.Text
-            }));
+        var batches = Enumerable.Range(0, candidates.Count).Chunk(BatchSize).ToList();
+
+        // Batches are independent; run them concurrently (Ollama queues them server-side).
+        var batchResults = await Task.WhenAll(batches.Select(batch =>
+            ScoreBatchAsync(question, candidates, batch, cancellationToken)));
+
+        foreach (var result in batchResults)
+        {
+            foreach (var (index, score) in result)
+                scores[index] = score;
+        }
+
+        var scored = scores.Count(s => s.HasValue);
+
+        if (scored == 0)
+        {
+            throw new InvalidOperationException(
+                "LLM reranker returned no usable scores.");
+        }
+
+        if (scored < candidates.Count)
+        {
+            _logger.LogWarning(
+                "LLM reranker scored {Scored}/{Total} chunks; unscored chunks keep retrieval order.",
+                scored,
+                candidates.Count);
+        }
+
+        for (var i = 0; i < candidates.Count; i++)
+        {
+            // Unscored chunks get a neutral score so they neither jump to the top nor vanish.
+            candidates[i].RerankScore = scores[i] ?? 0.5f;
+        }
+
+        return candidates
+            .Select((chunk, retrievalRank) => (chunk, retrievalRank))
+            .OrderByDescending(x => x.chunk.RerankScore)
+            .ThenBy(x => x.retrievalRank)
+            .Take(topK)
+            .Select(x => x.chunk)
+            .ToList();
+    }
+
+    private async Task<List<(int Index, float Score)>> ScoreBatchAsync(
+        string question,
+        List<RetrievedChunk> candidates,
+        int[] batch,
+        CancellationToken cancellationToken)
+    {
+        var passages = new StringBuilder();
+
+        for (var local = 0; local < batch.Length; local++)
+        {
+            passages.Append("Passage ").Append(local).AppendLine(":");
+            passages.AppendLine(Truncate(candidates[batch[local]].Text, MaxWordsPerChunk));
+            passages.AppendLine();
+        }
 
         var prompt = $$"""
-            You are a document relevance evaluator.
-
-            Evaluate how relevant each document chunk is to the question.
+            You are grading search results for a question-answering system.
 
             Question:
             {{question}}
 
-            Chunks:
-            {{chunksJson}}
+            {{passages}}
+            For EACH passage, give an integer relevance score from 0 to 10:
+            10 = directly and fully answers the question
+            7  = contains most of the answer
+            4  = related topic but does not answer the question
+            0  = unrelated
 
-            Return ONLY valid JSON in this format:
-            {
-                "results": [
-                    { "index": 0, "score": 0.95 }
-                ]
-            }
+            Judge meaning, not shared keywords.
 
-            Scoring rules:
-            - Score must be between 0 and 1.
-            - 1 means highly relevant.
-            - 0 means completely irrelevant.
-            - Evaluate relevance to the question, not keyword overlap.
-            - Include every chunk exactly once.
+            Return ONLY this JSON, with one entry per passage ({{batch.Length}} entries):
+            {"scores": [{"passage": 0, "score": 7}]}
             """;
-
-        var response = await _chatCompletionService
-            .GenerateCompletionAsync(prompt);
-
-        Console.WriteLine("========== RERANKER RAW RESPONSE ==========");
-        Console.WriteLine(response);
-        Console.WriteLine("===========================================");
 
         try
         {
-            // Extract JSON if Ollama adds explanatory text.
-            var startIndex = response.IndexOf('{');
-            var endIndex = response.LastIndexOf('}');
+            var response = await _chatCompletionService.GenerateCompletionAsync(
+                prompt,
+                CompletionOptions.Json(maxTokens: 40 * batch.Length + 60),
+                cancellationToken);
 
-            if (startIndex < 0 || endIndex <= startIndex)
-                return FallbackToQdrantRanking(chunks, topK);
-
-            var json = response.Substring(
-                startIndex,
-                endIndex - startIndex + 1);
-
-            using var document = JsonDocument.Parse(json);
-
-            var results = document.RootElement
-                .GetProperty("results")
-                .EnumerateArray()
-                .Select(item => new
-                {
-                    Index = item.GetProperty("index").GetInt32(),
-                    Score = item.GetProperty("score").GetSingle()
-                })
-                .ToList();
-
-            // Validate that every chunk has exactly one valid score.
-            if (results.Count != chunks.Count ||
-               results.Any(x =>
-    x.Index < 0 ||
-    x.Index >= chunks.Count ||
-    !float.IsFinite(x.Score) ||
-    x.Score < 0 ||
-    x.Score > 1) ||
-                results.Select(x => x.Index).Distinct().Count()
-                    != chunks.Count)
-            {
-                Console.WriteLine(
-                    "Invalid or incomplete reranker results. Using Qdrant ranking.");
-
-                return FallbackToQdrantRanking(chunks, topK);
-            }
-            Console.WriteLine(
-    $"LLM reranking successful. Scored {results.Count} chunks.");
-
-            var rerankedChunks = results
-                .OrderByDescending(x => x.Score)
-                .Take(topK)
-                .Select(x =>
-                {
-                    var chunk = chunks[x.Index];
-                    chunk.RerankScore = x.Score;
-                    return chunk;
-                })
-                .ToList();
-
-            return rerankedChunks;
+            return ParseScores(response, batch);
         }
-        catch (Exception ex) when (
-            ex is JsonException ||
-            ex is InvalidOperationException ||
-            ex is KeyNotFoundException ||
-            ex is FormatException)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
-            Console.WriteLine(
-                $"Reranking failed: {ex.Message}");
-
-            Console.WriteLine(
-                "Falling back to original Qdrant ranking.");
-
-            return FallbackToQdrantRanking(chunks, topK);
+            _logger.LogWarning(ex, "LLM rerank batch failed; batch keeps retrieval order.");
+            return [];
         }
     }
 
-    private static List<RetrievedChunk> FallbackToQdrantRanking(
-        List<RetrievedChunk> chunks,
-        int topK)
+    private static List<(int Index, float Score)> ParseScores(string response, int[] batch)
     {
-        return chunks
-            .OrderByDescending(x => x.Score)
-            .Take(topK)
-            .ToList();
+        var results = new List<(int, float)>();
+
+        var json = JsonExtraction.ExtractObject(response);
+
+        if (json == null)
+            return results;
+
+        using var document = JsonDocument.Parse(json);
+
+        if (!document.RootElement.TryGetProperty("scores", out var array) ||
+            array.ValueKind != JsonValueKind.Array)
+        {
+            return results;
+        }
+
+        var seen = new HashSet<int>();
+
+        foreach (var item in array.EnumerateArray())
+        {
+            if (!TryGetInt(item, "passage", out var local) &&
+                !TryGetInt(item, "index", out local))
+                continue;
+
+            if (!item.TryGetProperty("score", out var scoreElement) ||
+                !scoreElement.TryGetDouble(out var raw))
+                continue;
+
+            if (local < 0 || local >= batch.Length || !seen.Add(local) || !double.IsFinite(raw))
+                continue;
+
+            // Accept either 0-10 or 0-1 answers; normalize to 0-1.
+            var normalized = raw > 1 ? raw / 10.0 : raw;
+
+            results.Add((batch[local], (float)Math.Clamp(normalized, 0, 1)));
+        }
+
+        return results;
+    }
+
+    private static bool TryGetInt(JsonElement item, string name, out int value)
+    {
+        value = -1;
+        return item.TryGetProperty(name, out var element) && element.TryGetInt32(out value);
+    }
+
+    private static string Truncate(string text, int maxWords)
+    {
+        var words = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        return words.Length <= maxWords ? text : string.Join(' ', words.Take(maxWords)) + " ...";
     }
 }

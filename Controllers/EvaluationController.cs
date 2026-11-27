@@ -1,5 +1,4 @@
-﻿
-using DocumentRAG.Models.Evaluation;
+﻿using DocumentRAG.Models.Evaluation;
 using DocumentRAG.Services.Interfaces;
 using Microsoft.AspNetCore.Mvc;
 
@@ -16,12 +15,38 @@ public class EvaluationController : ControllerBase
         _evaluationService = evaluationService;
     }
 
+    /// <summary>Evaluate one reranking mode (RerankingMode: Baseline | LLM | CrossEncoder).</summary>
     [HttpPost("run")]
     public async Task<IActionResult> RunEvaluation(
-        [FromBody] EvaluationRequest request)
+        [FromBody] EvaluationRequest request,
+        CancellationToken cancellationToken)
     {
-        var results = await _evaluationService.EvaluateAsync(request);
+        try
+        {
+            return Ok(await _evaluationService.EvaluateAsync(request, cancellationToken));
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(ex.Message);
+        }
+    }
 
-        return Ok(results);
+    /// <summary>
+    /// Compare Baseline vs LLM (Gemma) vs Cross-Encoder on identical candidate sets.
+    /// Set RetrievalOnly=true for a fast retrieval benchmark without LLM judges.
+    /// </summary>
+    [HttpPost("compare")]
+    public async Task<IActionResult> Compare(
+        [FromBody] EvaluationRequest request,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return Ok(await _evaluationService.CompareAsync(request, cancellationToken));
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(ex.Message);
+        }
     }
 }

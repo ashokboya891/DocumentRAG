@@ -1,119 +1,173 @@
-﻿
-using System.Text.Json;
+﻿using DocumentRAG.Models;
 using DocumentRAG.Models.Evaluation;
+using DocumentRAG.Models.Options;
 using DocumentRAG.Services.Interfaces;
 
 namespace DocumentRAG.Services;
 
-public class FaithfulnessEvaluationService
-    : IFaithfulnessEvaluationService
+/// <summary>
+/// Claim-level faithfulness judge: the answer is split into factual claims and each
+/// claim is checked against the context. Gives a graded score (supported / total)
+/// instead of a single yes/no, which is far more useful when comparing strategies.
+/// </summary>
+public class FaithfulnessEvaluationService : IFaithfulnessEvaluationService
 {
-    private readonly IChatCompletionService _chatCompletionService;
+    private readonly IChatCompletionService _judge;
+    private readonly ILogger<FaithfulnessEvaluationService> _logger;
 
     public FaithfulnessEvaluationService(
-        IChatCompletionService chatCompletionService)
+        [FromKeyedServices(LlmProviders.JudgeKey)] IChatCompletionService judge,
+        ILogger<FaithfulnessEvaluationService> logger)
     {
-        _chatCompletionService = chatCompletionService;
+        _judge = judge;
+        _logger = logger;
     }
 
     public async Task<FaithfulnessResult> EvaluateAsync(
         string question,
         string context,
-        string generatedAnswer)
+        string generatedAnswer,
+        CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(context))
         {
             return new FaithfulnessResult
             {
-                IsFaithful = null,
                 Reason = "Faithfulness could not be evaluated because no context was retrieved."
             };
         }
 
+        // An explicit "not found" makes no claims, so it cannot be unfaithful.
+        // Whether abstaining was correct is measured by answer relevance/correctness.
+        if (AnswerHeuristics.IsAbstention(generatedAnswer))
+        {
+            return new FaithfulnessResult
+            {
+                IsFaithful = true,
+                Score = 1,
+                Reason = "The answer abstained (no factual claims)."
+            };
+        }
+
         var prompt = $$"""
-            You are a strict faithfulness evaluator for a RAG application.
+            You are a strict faithfulness evaluator for a retrieval-augmented QA system.
 
-            Determine whether the generated answer is supported by
-            the retrieved context.
+            Task:
+            1. Break the GENERATED ANSWER into its individual factual claims
+               (ignore citation markers like [1]).
+            2. For each claim decide whether the CONTEXT explicitly supports it.
+               A claim is unsupported if it adds details, numbers, conditions or
+               recommendations that the context does not state, or contradicts it.
+            3. Use only the context as evidence. Do not use outside knowledge.
 
-            Rules:
-            1. Use only the retrieved context as evidence.
-            2. Mark faithful only when factual claims are supported.
-            3. Mark unfaithful if claims contradict the context
-               or introduce unsupported facts.
-            4. Do not use your own knowledge.
-            5. Return only valid JSON. No markdown.
-
-            Question:
+            QUESTION:
             {{question}}
 
-            Retrieved Context:
+            CONTEXT:
             {{context}}
 
-            Generated Answer:
+            GENERATED ANSWER:
             {{generatedAnswer}}
 
-            Return exactly this JSON structure:
+            Return ONLY this JSON:
             {
-                "isFaithful": true,
-                "reason": "Explain your decision"
+              "claims": [ { "claim": "short claim text", "supported": true } ],
+              "reason": "one-sentence summary"
             }
             """;
 
-        var response = await _chatCompletionService
-            .GenerateCompletionAsync(prompt);
-
-        Console.WriteLine("========== FAITHFULNESS RAW RESPONSE ==========");
-        Console.WriteLine(response);
-        Console.WriteLine("================================================");
+        string response;
 
         try
         {
-            if (string.IsNullOrWhiteSpace(response))
-            {
-                throw new JsonException("Ollama returned an empty response.");
-            }
-
-            var start = response.IndexOf('{');
-            var end = response.LastIndexOf('}');
-
-            Console.WriteLine($"Response length: {response.Length}");
-            Console.WriteLine($"Opening brace index: {start}");
-            Console.WriteLine($"Closing brace index: {end}");
-
-            if (start < 0 || end <= start)
-            {
-                throw new JsonException("No valid JSON object found.");
-            }
-
-            var json = response.Substring(start, end - start + 1);
-
-            var result = JsonSerializer.Deserialize<FaithfulnessResult>(
-                json,
-                new JsonSerializerOptions
-                {
-                    PropertyNameCaseInsensitive = true
-                });
-
-            if (result == null ||
-                string.IsNullOrWhiteSpace(result.Reason))
-            {
-                throw new JsonException(
-                    "Faithfulness response is incomplete.");
-            }
-
-            return result;
+            response = await _judge.GenerateCompletionAsync(
+                prompt,
+                CompletionOptions.Json(maxTokens: 900),
+                cancellationToken);
         }
-        catch (JsonException ex)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
-            Console.WriteLine(
-                $"Faithfulness evaluation parsing failed: {ex.Message}");
+            _logger.LogWarning(ex, "Faithfulness judge call failed.");
+            return new FaithfulnessResult { Reason = $"Judge call failed: {ex.Message}" };
+        }
+
+        var parsed = JsonExtraction.TryDeserialize<JudgeResponse>(response);
+
+        if (parsed?.Claims == null || parsed.Claims.Count == 0)
+        {
+            // Accept the simpler legacy shape {"isFaithful": bool, "reason": "..."}.
+            var legacy = JsonExtraction.TryDeserialize<FaithfulnessResult>(response);
+
+            if (legacy?.IsFaithful != null)
+            {
+                legacy.Score ??= legacy.IsFaithful == true ? 1 : 0;
+                return legacy;
+            }
+
+            _logger.LogWarning("Faithfulness judge returned unparseable output: {Response}", response);
 
             return new FaithfulnessResult
             {
-                IsFaithful = null,
-                Reason = "Faithfulness could not be evaluated because Ollama returned an invalid response."
+                Reason = "Faithfulness could not be evaluated because the judge returned an invalid response."
             };
         }
+
+        var supported = parsed.Claims.Count(c => c.Supported);
+        var unsupported = parsed.Claims.Where(c => !c.Supported).Select(c => c.Claim).ToList();
+
+        return new FaithfulnessResult
+        {
+            IsFaithful = unsupported.Count == 0,
+            Score = Math.Round((double)supported / parsed.Claims.Count, 3),
+            UnsupportedClaims = unsupported,
+            Reason = string.IsNullOrWhiteSpace(parsed.Reason)
+                ? $"{supported}/{parsed.Claims.Count} claims supported."
+                : parsed.Reason
+        };
     }
+
+    private class JudgeResponse
+    {
+        public List<ClaimVerdict>? Claims { get; set; }
+
+        public string? Reason { get; set; }
+    }
+
+    private class ClaimVerdict
+    {
+        public string Claim { get; set; } = string.Empty;
+
+        public bool Supported { get; set; }
+    }
+}
+
+public static class AnswerHeuristics
+{
+    private static readonly string[] AbstentionPhrases =
+    [
+        "could not find this information",
+        "not available in the provided",
+        "does not contain information"
+    ];
+
+    /// <summary>
+    /// True only when the answer is essentially just a "not found" statement.
+    /// A real answer that merely ends with "...could not find X" still makes claims
+    /// and must be judged for faithfulness.
+    /// </summary>
+    public static bool IsAbstention(string? answer)
+    {
+        if (string.IsNullOrWhiteSpace(answer))
+            return false;
+
+        var trimmed = answer.Trim();
+
+        return trimmed.Length <= 160 &&
+               AbstentionPhrases.Any(p => trimmed.Contains(p, StringComparison.OrdinalIgnoreCase));
+    }
+
+    public const string GenerationFailedPrefix = "[generation failed:";
+
+    public static bool IsGenerationFailure(string? answer) =>
+        answer?.StartsWith(GenerationFailedPrefix, StringComparison.Ordinal) == true;
 }
