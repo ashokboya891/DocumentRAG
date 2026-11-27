@@ -196,3 +196,6 @@ static void ValidateProvider(string provider, string setting)
             $"{setting} must be '{LlmProviders.Ollama}' or '{LlmProviders.Claude}', got '{provider}'.");
     }
 }
+
+// Lets the xUnit project host the real app in-process (WebApplicationFactory<Program>).
+public partial class Program;

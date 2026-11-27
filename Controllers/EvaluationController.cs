@@ -32,6 +32,14 @@ public class EvaluationController : ControllerBase
     }
 
     /// <summary>
+    /// Check the dataset against the index: every evidence quote must appear in an
+    /// indexed chunk, and every referenced document must be uploaded.
+    /// </summary>
+    [HttpGet("dataset/validate")]
+    public async Task<IActionResult> ValidateDataset(CancellationToken cancellationToken)
+        => Ok(await _evaluationService.ValidateDatasetAsync(cancellationToken));
+
+    /// <summary>
     /// Compare Baseline vs LLM (Gemma) vs Cross-Encoder on identical candidate sets.
     /// Set RetrievalOnly=true for a fast retrieval benchmark without LLM judges.
     /// </summary>

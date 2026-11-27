@@ -29,6 +29,12 @@
 
         public bool? EnableQueryRewriting { get; set; }
 
+        /// <summary>Expand only when the original question's best vector score is below this (0 = always expand).</summary>
+        public float? RewriteBelowVectorScore { get; set; }
+
+        /// <summary>Multi-query variants per question (0 = single rewrite).</summary>
+        public int? MultiQueryCount { get; set; }
+
         public bool? UseKeywordSearch { get; set; }
 
         public bool? UseParentContext { get; set; }

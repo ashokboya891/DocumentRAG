@@ -104,6 +104,118 @@ public class QueryRewritingService : IQueryRewritingService
     }
 
     /// <summary>
+    /// Multi-query expansion: asks the LLM for several differently-worded versions of the
+    /// question in ONE call. Each version is searched and all result lists are fused with
+    /// RRF, so a chunk that matches any phrasing can surface. Variants that are junk or
+    /// drift off-topic are dropped; returns an empty list on failure (original only).
+    /// </summary>
+    public async Task<List<string>> GenerateQueryVariantsAsync(
+        string question,
+        int count,
+        CancellationToken cancellationToken = default)
+    {
+        count = Math.Clamp(count, 1, 5);
+
+        var prompt = $$"""
+            You generate search queries for a company policy document search system.
+
+            Write {{count}} different versions of the user's question. Each version must
+            ask for the same information but use different words, so that together they
+            match how a policy document might phrase the answer.
+
+            Rules:
+            1. Keep the exact intent and subject of the question. Never change the topic.
+            2. Use formal policy terms and synonyms (e.g. "boss" -> "manager",
+               "app is down" -> "system is unavailable", "pen drive" -> "USB storage device").
+            3. Expand abbreviations (e.g. "wfh" -> "work from home", "2fa" -> "multi-factor authentication").
+            4. Do not answer the question and do not add new facts.
+            5. Output exactly {{count}} lines, one question per line, with no numbering or extra text.
+
+            Question: {{question}}
+            """;
+
+        string response;
+
+        try
+        {
+            response = await _chatCompletionService.GenerateCompletionAsync(
+                prompt,
+                CompletionOptions.Text(maxTokens: 60 * count),
+                cancellationToken);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogWarning(ex, "Multi-query generation failed; using the original question only.");
+            return [];
+        }
+
+        var variants = new List<string>();
+
+        foreach (var line in response.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            // Strip list markers the model adds despite instructions: "1.", "2)", "-", "*".
+            var candidate = line.TrimStart('-', '*', '•', ' ');
+            var markerEnd = 0;
+
+            while (markerEnd < candidate.Length && char.IsDigit(candidate[markerEnd]))
+                markerEnd++;
+
+            if (markerEnd > 0 && markerEnd < candidate.Length && candidate[markerEnd] is '.' or ')' or ':')
+                candidate = candidate[(markerEnd + 1)..];
+
+            var cleaned = Validate(question, candidate);
+
+            if (cleaned != null &&
+                !string.Equals(cleaned, question.Trim(), StringComparison.OrdinalIgnoreCase) &&
+                !variants.Contains(cleaned, StringComparer.OrdinalIgnoreCase))
+            {
+                variants.Add(cleaned);
+            }
+
+            if (variants.Count == count)
+                break;
+        }
+
+        _logger.LogInformation(
+            "Multi-query for '{Question}': {Variants}",
+            question,
+            variants.Count == 0 ? "(none accepted)" : string.Join(" | ", variants));
+
+        return variants;
+    }
+
+    /// <summary>Cleans one generated query; null when it is junk or has drifted off-topic.</summary>
+    private string? Validate(string question, string candidate)
+    {
+        var cleaned = candidate.Trim().Trim('"', '\'', '`').Trim();
+
+        if (cleaned.StartsWith("Rewritten:", StringComparison.OrdinalIgnoreCase))
+            cleaned = cleaned["Rewritten:".Length..].Trim();
+
+        if (cleaned.Length < 5 ||
+            cleaned.Length > Math.Max(200, question.Length * 3) ||
+            cleaned.StartsWith('{') ||
+            cleaned.StartsWith('#') ||
+            cleaned.EndsWith(':'))
+        {
+            _logger.LogDebug("Rejected query '{Query}' (format).", cleaned);
+            return null;
+        }
+
+        if (HasDrifted(question, cleaned))
+        {
+            _logger.LogInformation(
+                "Rejected query '{Query}' for '{Original}': it shares no key terms with the question (topic drift).",
+                cleaned,
+                question);
+
+            return null;
+        }
+
+        return cleaned;
+    }
+
+    /// <summary>
     /// Small models sometimes replace the question with one of the prompt's examples
     /// ("learn Python?" -> "submit a leave request?"), which then matches documents it
     /// has nothing to do with. A question with 2+ key terms must keep at least one of

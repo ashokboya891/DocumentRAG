@@ -1287,8 +1287,74 @@ Claude defaults: model `claude-opus-5-5`, effort `low`, server-side refusal fall
 |---|---|
 | `POST /evaluation/run` | One reranking mode (`rerankingMode`) |
 | `POST /evaluation/compare` | Baseline vs LLM vs Cross-Encoder on **identical candidate sets** per question |
+| `GET /evaluation/dataset/validate` | Checks every dataset label against the indexed chunks (stale quotes, documents not uploaded) |
 
-Useful request fields: `topK`, `testCaseIds`, `rerankingModes`, `retrievalOnly` (skip generation and judges), `compareContextStrategies` (parent vs child context), and overrides `candidateK`, `rerankCandidateK`, `enableQueryRewriting`, `useKeywordSearch`, `useParentContext`.
+Useful request fields: `topK`, `testCaseIds`, `rerankingModes`, `retrievalOnly` (skip generation and judges), `compareContextStrategies` (parent vs child context), and overrides `candidateK`, `rerankCandidateK`, `enableQueryRewriting`, `rewriteBelowVectorScore` (0 = always expand), `multiQueryCount`, `useKeywordSearch`, `useParentContext`.
+
+#### Dataset
+
+`Evaluation/rag-test-dataset.json` has 52 cases over 4 documents:
+
+| Document | Source | Cases |
+|---|---|---|
+| `Sample_Employee_Leave_Attendance_Policy.pdf` | Your original upload | Leave, sickness, holidays, remote work |
+| `Mixed_Text_and_Scanned_PDF_Test.pdf` | Your original upload (partly OCR) | Attendance, hours, onboarding |
+| `Information_Security_Acceptable_Use_Policy.pdf` | `Evaluation/documents` | Passwords, devices, VPN, phishing, data |
+| `Travel_and_Expense_Reimbursement_Policy.pdf` | `Evaluation/documents` | Approval, hotels, meals, claims, advances |
+
+- **Phrasing:** questions are deliberately varied, from formal to informal ("can I plug my pen drive in?") and abbreviated ("is 2FA required?").
+- **Cross-document:** some questions need evidence from two documents.
+- **Overlapping topics:** passwords, travel and remote work appear in more than one document, so rerankers must separate close passages.
+- **Unanswerable:** 4 cases (`"answerable": false`) where the only correct answer is "not found".
+
+Cases are labelled with **evidence quotes** rather than chunk numbers:
+
+```json
+"expectedEvidence": [ { "sourceFile": "Travel_and_Expense_Reimbursement_Policy.pdf", "text": "INR 12 per kilometre" } ]
+```
+
+A retrieved chunk is relevant when it contains the quote, ignoring case, punctuation and spacing. Recall@K is the share of quotes found in the top K. Labels therefore survive changes to `Rag:Chunking`. The older `expectedRelevantChunks` labels still work.
+
+Run `GET /evaluation/dataset/validate` after uploading or re-chunking. It caught one OCR misread on the first run: "public AI tools" was indexed as "public Al tools".
+
+Unanswerable cases are excluded from retrieval averages and reported as `correctAbstentionRate`. `abstentionRate` is the share of *answerable* questions wrongly answered "not found".
+
+#### Multi-query retrieval
+
+`Rag:MultiQueryCount = N` generates N rephrasings of the question in one LLM call. Each rephrasing is searched with vector + BM25, and all lists are fused with weighted RRF next to the original question's lists. Variants that drift off-topic are rejected by the same guard as single rewrites. It uses the same adaptive trigger (`RewriteBelowVectorScore`).
+
+Measured on the 52-case dataset (retrieval only, top 3, llama3.2:3b generating variants):
+
+| Strategy | Cross-Encoder R@3 / MRR | Baseline R@3 / MRR | Candidate recall | Retrieval p50 |
+|---|---|---|---|---|
+| No expansion | 0.97 / 0.92 | 0.94 / 0.87 | 0.98 | 126 ms |
+| **Adaptive rewrite (default)** | **0.97 / 0.92** | **0.96 / 0.86** | **1.00** | 833 ms |
+| Always rewrite | 0.97 / 0.92 | 0.93 / 0.83 | 1.00 | 1,167 ms |
+| Adaptive multi-query ×3 | 0.95 / 0.92 | 0.92 / 0.87 | 1.00 | 1,807 ms |
+| Always multi-query ×3 | 0.95 / 0.92 | 0.91 / 0.86 | 1.00 | 2,461 ms |
+
+**Conclusion: multi-query is off by default.**
+- A single adaptive rewrite already reaches candidate recall 1.0.
+- Extra variants add near-miss candidates that crowd relevant chunks out of the top 3. For example, "Is 2FA required?" pulled in travel chunks.
+- Multi-query costs 1-2 s more per question.
+- It is worth re-testing with a stronger rewriter (Claude) or a larger corpus, where candidate recall is below 1.
+
+The dataset also shows that the Cross-Encoder beats Baseline on ranking (MRR 0.92 vs 0.86-0.87), which the old 5-case set could not show.
+
+#### Regression tests
+
+`tests/DocumentRAG.Tests` is an xUnit v3 project:
+
+```powershell
+dotnet test --filter "Category!=Evaluation"   # unit tests: metrics, RRF, rewrite drift guard, dataset file (no services)
+dotnet test --filter "Category=Evaluation"    # live: dataset labels, retrieval + routing regression
+$env:RAG_EVAL_FULL = "1"; dotnet test         # also answer quality with the LLM judges (slow)
+```
+
+- **Hosting:** the evaluation tests run the real app in-process (`WebApplicationFactory<Program>`) against local Qdrant, Ollama and the Cross-Encoder.
+- **Setup:** they upload the PDFs in `Evaluation/documents`; duplicates are skipped by the API.
+- **Missing services:** they are skipped, with the reason shown, when the services are down.
+- **Thresholds:** in `tests/DocumentRAG.Tests/evaluation-thresholds.json`, set slightly below the measured baseline. Re-baseline them deliberately when you change models or chunking.
 
 Metrics per mode: Precision@K, Recall@K, Hit Rate@K, MRR, nDCG@K, **candidate recall** (recall before reranking, the ceiling for any reranker), claim-level faithfulness score, answer relevance, answer correctness vs `expectedAnswer`, abstention rate, and latency average / p50 / p95 for end-to-end, rerank and generation.
 

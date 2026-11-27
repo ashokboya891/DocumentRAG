@@ -11,6 +11,9 @@ public class EvaluationFailureAnalyzer
     {
         var analysis = new FailureAnalysisResult();
 
+        if (!result.Answerable)
+            return AnalyzeUnanswerable(result, analysis);
+
         // Precision is only a problem when it is below what is achievable: with one
         // relevant chunk and K=3, a perfect retriever scores P@3 = 0.33, not 1.0.
         var achievablePrecision = k > 0 && expectedRelevantCount > 0
@@ -67,6 +70,43 @@ public class EvaluationFailureAnalyzer
         if (result.Answer != null)
             AnalyzeAnswer(result.Answer, analysis);
 
+        return Finish(analysis);
+    }
+
+    /// <summary>
+    /// The documents do not cover the question: retrieval metrics are meaningless, and the
+    /// only correct answer is "not found". Anything else is a hallucination risk.
+    /// </summary>
+    private static FailureAnalysisResult AnalyzeUnanswerable(EvaluationResult result, FailureAnalysisResult analysis)
+    {
+        var answer = result.Answer;
+
+        if (answer != null && AnswerHeuristics.IsGenerationFailure(answer.GeneratedAnswer))
+        {
+            analysis.Findings.Add(new FailureFinding
+            {
+                Category = "Answer Generation",
+                Severity = "Failure",
+                Description = answer.GeneratedAnswer,
+                Recommendation = "Check the LLM provider (Ollama logs / memory, or Claude API status)."
+            });
+        }
+        else if (answer != null && !answer.IsAbstention)
+        {
+            analysis.Findings.Add(new FailureFinding
+            {
+                Category = "Unanswerable Question",
+                Severity = "Failure",
+                Description = $"The documents do not cover this question, but the system answered: {answer.GeneratedAnswer}",
+                Recommendation = "Raise AnswerableVectorScore or MinRerankScore, or strengthen the 'not found' rule in the answer prompt."
+            });
+        }
+
+        return Finish(analysis);
+    }
+
+    private static FailureAnalysisResult Finish(FailureAnalysisResult analysis)
+    {
         analysis.HasFailure = analysis.Findings.Any(x => x.Severity == "Failure");
         analysis.HasWarning = analysis.Findings.Any(x => x.Severity == "Warning");
         analysis.Status = analysis.HasFailure ? "Failed" : analysis.HasWarning ? "Warning" : "Passed";

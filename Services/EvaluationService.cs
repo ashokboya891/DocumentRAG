@@ -26,10 +26,12 @@ public class EvaluationService : IEvaluationService
     private readonly IFaithfulnessEvaluationService _faithfulnessEvaluationService;
     private readonly IAnswerRelevanceEvaluationService _answerRelevanceEvaluationService;
     private readonly EvaluationFailureAnalyzer _failureAnalyzer;
+    private readonly IQdrantService _qdrantService;
     private readonly ILogger<EvaluationService> _logger;
 
     public EvaluationService(
         RetrievalPipeline pipeline,
+        IQdrantService qdrantService,
         IRetrievalEvaluationService retrievalEvaluationService,
         IWebHostEnvironment environment,
         IChatCompletionService generator,
@@ -40,6 +42,7 @@ public class EvaluationService : IEvaluationService
         ILogger<EvaluationService> logger)
     {
         _pipeline = pipeline;
+        _qdrantService = qdrantService;
         _retrievalEvaluationService = retrievalEvaluationService;
         _environment = environment;
         _generator = generator;
@@ -82,6 +85,8 @@ public class EvaluationService : IEvaluationService
             CandidateK = request.CandidateK,
             RerankCandidateK = request.RerankCandidateK,
             EnableQueryRewriting = request.EnableQueryRewriting,
+            RewriteBelowVectorScore = request.RewriteBelowVectorScore,
+            MultiQueryCount = request.MultiQueryCount,
             UseKeywordSearch = request.UseKeywordSearch,
             UseParentContext = request.UseParentContext
         };
@@ -102,7 +107,7 @@ public class EvaluationService : IEvaluationService
 
             var candidateMetrics = _retrievalEvaluationService.Calculate(
                 candidates.Candidates,
-                testCase.ExpectedRelevantChunks,
+                testCase,
                 Math.Max(1, candidates.Candidates.Count));
 
             foreach (var mode in modes)
@@ -139,6 +144,8 @@ public class EvaluationService : IEvaluationService
                 ["CandidateK"] = settings.CandidateK ?? _pipeline.Options.CandidateK,
                 ["RerankCandidateK"] = settings.RerankCandidateK ?? _pipeline.Options.RerankCandidateK,
                 ["QueryRewriting"] = settings.EnableQueryRewriting ?? _pipeline.Options.EnableQueryRewriting,
+                ["RewriteBelowVectorScore"] = settings.RewriteBelowVectorScore ?? _pipeline.Options.RewriteBelowVectorScore,
+                ["MultiQueryCount"] = settings.MultiQueryCount ?? _pipeline.Options.MultiQueryCount,
                 ["KeywordSearch"] = settings.UseKeywordSearch ?? true,
                 ["ParentContext"] = useParent,
                 ["Rrf"] = _pipeline.Options.Rrf,
@@ -172,14 +179,16 @@ public class EvaluationService : IEvaluationService
 
         var metrics = _retrievalEvaluationService.Calculate(
             selected,
-            testCase.ExpectedRelevantChunks,
+            testCase,
             request.TopK);
 
         var result = new EvaluationResult
         {
             TestCaseId = testCase.Id,
             Question = testCase.Question,
+            Answerable = testCase.Answerable,
             SearchQuery = candidates.SearchQuery,
+            SearchQueries = candidates.SearchQueries,
             RerankingMode = mode,
             AppliedRerankingMode = rerank.AppliedMode,
             RerankFellBack = rerank.FellBack,
@@ -222,7 +231,7 @@ public class EvaluationService : IEvaluationService
 
         result.FailureAnalysis = _failureAnalyzer.Analyze(
             result,
-            testCase.ExpectedRelevantChunks.Count,
+            testCase.ExpectedRelevantCount,
             request.TopK);
 
         return result;
@@ -263,13 +272,25 @@ public class EvaluationService : IEvaluationService
         }
 
         var contextText = PromptTemplates.BuildContext(context);
+        var isAbstention = AnswerHeuristics.IsAbstention(answer);
 
         // Judges are independent; run them concurrently.
         var faithfulnessTask = _faithfulnessEvaluationService.EvaluateAsync(
             testCase.Question, contextText, answer, cancellationToken);
 
-        var relevanceTask = _answerRelevanceEvaluationService.EvaluateAsync(
-            testCase.Question, answer, testCase.ExpectedAnswer, cancellationToken);
+        // Unanswerable question: the only correct answer is "not found". That is a
+        // deterministic check, so no relevance judge is needed (or trusted).
+        var relevanceTask = testCase.Answerable
+            ? _answerRelevanceEvaluationService.EvaluateAsync(
+                testCase.Question, answer, testCase.ExpectedAnswer, cancellationToken)
+            : Task.FromResult(new AnswerRelevanceResult
+            {
+                IsRelevant = isAbstention,
+                IsCorrect = isAbstention,
+                Reason = isAbstention
+                    ? "Correctly abstained on an unanswerable question."
+                    : "Answered a question the documents do not cover (expected 'not found')."
+            });
 
         await Task.WhenAll(faithfulnessTask, relevanceTask);
 
@@ -282,7 +303,7 @@ public class EvaluationService : IEvaluationService
             ContextChunkCount = context.Count,
             ContextWordCount = contextWords,
             GeneratedAnswer = answer,
-            IsAbstention = AnswerHeuristics.IsAbstention(answer),
+            IsAbstention = isAbstention,
             IsFaithful = faithfulness.IsFaithful,
             FaithfulnessScore = faithfulness.Score,
             UnsupportedClaims = faithfulness.UnsupportedClaims,
@@ -312,31 +333,47 @@ public class EvaluationService : IEvaluationService
 
     private static ModeSummary Summarize(string mode, List<EvaluationResult> results)
     {
-        var answers = results.Select(r => r.Answer).Where(a => a != null).Cast<AnswerEvaluation>().ToList();
-        var alternates = results.Select(r => r.AlternateAnswer).Where(a => a != null).Cast<AnswerEvaluation>().ToList();
+        // Retrieval metrics and answer relevance/correctness are about answerable questions;
+        // unanswerable ones are scored separately by CorrectAbstentionRate.
+        var answerable = results.Where(r => r.Answerable).ToList();
+        var unanswerable = results.Where(r => !r.Answerable).ToList();
+
+        static List<AnswerEvaluation> AnswersOf(IEnumerable<EvaluationResult> rs, Func<EvaluationResult, AnswerEvaluation?> pick) =>
+            rs.Select(pick).Where(a => a != null).Cast<AnswerEvaluation>().ToList();
+
+        var answers = AnswersOf(results, r => r.Answer);
+        var answerableAnswers = AnswersOf(answerable, r => r.Answer);
+        var unanswerableAnswers = AnswersOf(unanswerable, r => r.Answer);
+        var alternates = AnswersOf(answerable, r => r.AlternateAnswer);
 
         return new ModeSummary
         {
             RerankingMode = mode,
             TestCases = results.Count,
+            AnswerableCases = answerable.Count,
+            UnanswerableCases = unanswerable.Count,
             RerankFallbackCount = results.Count(r => r.RerankFellBack),
 
-            AveragePrecisionAtK = Avg(results, r => r.PrecisionAtK),
-            AverageRecallAtK = Avg(results, r => r.RecallAtK),
-            HitRateAtK = Avg(results, r => r.HitRateAtK),
-            MeanReciprocalRank = Avg(results, r => r.MrrAtK),
-            AverageNdcgAtK = Avg(results, r => r.NdcgAtK),
-            AverageCandidateRecall = Avg(results, r => r.CandidateRecall),
+            AveragePrecisionAtK = Avg(answerable, r => r.PrecisionAtK),
+            AverageRecallAtK = Avg(answerable, r => r.RecallAtK),
+            HitRateAtK = Avg(answerable, r => r.HitRateAtK),
+            MeanReciprocalRank = Avg(answerable, r => r.MrrAtK),
+            AverageNdcgAtK = Avg(answerable, r => r.NdcgAtK),
+            AverageCandidateRecall = Avg(answerable, r => r.CandidateRecall),
 
+            // Faithfulness applies to every answer: any claim must be supported.
             FaithfulnessEvaluatedCount = answers.Count(a => a.IsFaithful.HasValue),
             FaithfulnessRate = Rate(answers, a => a.IsFaithful),
             AverageFaithfulnessScore = answers.Any(a => a.FaithfulnessScore.HasValue)
                 ? Math.Round(answers.Where(a => a.FaithfulnessScore.HasValue).Average(a => a.FaithfulnessScore!.Value), 4)
                 : null,
-            AnswerRelevanceRate = Rate(answers, a => a.IsAnswerRelevant),
-            AnswerCorrectnessRate = Rate(answers, a => a.IsAnswerCorrect),
-            AbstentionRate = answers.Count > 0
-                ? Math.Round(answers.Count(a => a.IsAbstention) * 100.0 / answers.Count, 2)
+            AnswerRelevanceRate = Rate(answerableAnswers, a => a.IsAnswerRelevant),
+            AnswerCorrectnessRate = Rate(answerableAnswers, a => a.IsAnswerCorrect),
+            AbstentionRate = answerableAnswers.Count > 0
+                ? Math.Round(answerableAnswers.Count(a => a.IsAbstention) * 100.0 / answerableAnswers.Count, 2)
+                : null,
+            CorrectAbstentionRate = unanswerableAnswers.Count > 0
+                ? Math.Round(unanswerableAnswers.Count(a => a.IsAbstention) * 100.0 / unanswerableAnswers.Count, 2)
                 : null,
 
             ChildContextFaithfulnessRate = Rate(alternates, a => a.IsFaithful),
@@ -367,6 +404,77 @@ public class EvaluationService : IEvaluationService
         return evaluated.Count > 0
             ? Math.Round(evaluated.Count(v => v == true) * 100.0 / evaluated.Count, 2)
             : null;
+    }
+
+    public async Task<DatasetValidationReport> ValidateDatasetAsync(CancellationToken cancellationToken = default)
+    {
+        var testCases = await LoadTestCasesAsync(new EvaluationRequest(), cancellationToken);
+        var chunks = await _qdrantService.GetAllChunksAsync(cancellationToken);
+
+        var report = new DatasetValidationReport
+        {
+            TestCases = testCases.Count,
+            AnswerableCases = testCases.Count(t => t.Answerable),
+            UnanswerableCases = testCases.Count(t => !t.Answerable),
+            EvidenceQuotes = testCases.Sum(t => t.ExpectedEvidence.Count),
+            IndexedChunks = chunks.Count,
+            IndexedFiles = chunks.Select(c => c.FileName).Distinct(StringComparer.OrdinalIgnoreCase).Order().ToList()
+        };
+
+        var indexed = report.IndexedFiles.ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        report.MissingFiles = testCases
+            .SelectMany(t => t.ExpectedEvidence.Select(e => e.SourceFile)
+                .Concat(t.ExpectedRelevantChunks.Select(c => c.SourceFile)))
+            .Where(f => !string.IsNullOrWhiteSpace(f) && !indexed.Contains(f))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        foreach (var duplicate in testCases.GroupBy(t => t.Id).Where(g => g.Count() > 1))
+            report.Issues.Add($"Duplicate test case id {duplicate.Key}.");
+
+        foreach (var testCase in testCases)
+        {
+            if (string.IsNullOrWhiteSpace(testCase.Question))
+                report.Issues.Add($"Case {testCase.Id}: empty question.");
+
+            if (testCase.Answerable && testCase.ExpectedRelevantCount == 0)
+                report.Issues.Add($"Case {testCase.Id}: answerable but has no expectedEvidence or expectedRelevantChunks.");
+
+            if (!testCase.Answerable && testCase.ExpectedRelevantCount > 0)
+                report.Issues.Add($"Case {testCase.Id}: marked unanswerable but has relevance labels.");
+
+            foreach (var evidence in testCase.ExpectedEvidence)
+            {
+                if (report.MissingFiles.Contains(evidence.SourceFile, StringComparer.OrdinalIgnoreCase))
+                    continue; // reported once as a missing file
+
+                var found = chunks.Any(c =>
+                    EvidenceMatcher.SameFile(evidence.SourceFile, c.FileName) &&
+                    EvidenceMatcher.Contains(c.Text, evidence.Text));
+
+                if (!found)
+                {
+                    report.Issues.Add(
+                        $"Case {testCase.Id}: evidence \"{evidence.Text}\" not found in any chunk of {evidence.SourceFile}.");
+                }
+            }
+
+            foreach (var label in testCase.ExpectedRelevantChunks)
+            {
+                if (!report.MissingFiles.Contains(label.SourceFile, StringComparer.OrdinalIgnoreCase) &&
+                    !chunks.Any(c => string.Equals(c.FileName, label.SourceFile, StringComparison.OrdinalIgnoreCase) &&
+                                     c.ChunkIndex == label.ChunkIndex))
+                {
+                    report.Issues.Add($"Case {testCase.Id}: chunk {label.SourceFile}#{label.ChunkIndex} does not exist.");
+                }
+            }
+        }
+
+        foreach (var file in report.MissingFiles)
+            report.Issues.Add($"Document not indexed: {file} (upload it, e.g. from Evaluation/documents).");
+
+        return report;
     }
 
     private async Task<List<EvaluationTestCase>> LoadTestCasesAsync(

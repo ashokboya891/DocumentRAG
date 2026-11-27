@@ -1,0 +1,27 @@
+{
+  "_comment": "Regression floors, set slightly below the measured baseline (2026-11-27: llama3.2:3b, all-minilm, 52 cases, adaptive rewrite, TopK 3). Re-baseline deliberately when changing models, chunking or the dataset.",
+  "retrieval": {
+    "CrossEncoder": { "minRecallAtK": 0.93, "minMrr": 0.88, "minCandidateRecall": 0.95 },
+    "Baseline": { "minRecallAtK": 0.90, "minMrr": 0.82, "minCandidateRecall": 0.95 }
+  },
+  "answers": {
+    "rerankingMode": "CrossEncoder",
+    "_comment": "Baseline: faithfulness 69% (llama3.2 judge is noisy - most flagged answers are verbatim), correctness 97.9%, correct abstention 4/4, wrong abstention 2.1%. Raise the faithfulness floor once JudgeProvider is Claude.",
+    "minFaithfulnessRate": 55,
+    "minAnswerCorrectnessRate": 90,
+    "minCorrectAbstentionRate": 75,
+    "maxAbstentionRate": 10
+  },
+  "routing": [
+    { "question": "what about wfh?", "answerMode": "UploadedDocuments" },
+    { "question": "Who do I tell if the attendance system is down?", "answerMode": "UploadedDocuments" },
+    { "question": "How to apply leave?", "answerMode": "UploadedDocuments" },
+    { "question": "Can I use my pen drive on my work laptop?", "answerMode": "UploadedDocuments" },
+    { "question": "What is the mileage rate for using my own car?", "answerMode": "UploadedDocuments" },
+    { "question": "What is the company dress code?", "answerMode": "DocumentNotFound" },
+    { "question": "How many weeks of maternity leave do employees get?", "answerMode": "DocumentNotFound" },
+    { "question": "What is a good way to learn Python?", "answerMode": "GeneralKnowledge" },
+    { "question": "What is the capital of France?", "answerMode": "GeneralKnowledge" },
+    { "question": "How should I plan a weekend trip to the mountains?", "answerMode": "GeneralKnowledge" }
+  ]
+}

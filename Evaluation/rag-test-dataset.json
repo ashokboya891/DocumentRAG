@@ -1,61 +1,414 @@
 ﻿[
   {
-    "id": 4,
+    "id": 1,
     "question": "Which system should employees use to record attendance?",
     "expectedAnswer": "Employees must record attendance using the approved HR system.",
-    "expectedRelevantChunks": [
-      {
-        "sourceFile": "Mixed_Text_and_Scanned_PDF_Test.pdf",
-        "chunkIndex": 1
-      }
+    "expectedEvidence": [
+      { "sourceFile": "Mixed_Text_and_Scanned_PDF_Test.pdf", "text": "record attendance using the approved HR system" }
+    ]
+  },
+  {
+    "id": 2,
+    "question": "What should employees do if the attendance system is unavailable?",
+    "expectedAnswer": "Employees should inform their reporting manager if the attendance system is unavailable.",
+    "expectedEvidence": [
+      { "sourceFile": "Mixed_Text_and_Scanned_PDF_Test.pdf", "text": "If the system is unavailable, inform the reporting manager" }
+    ]
+  },
+  {
+    "id": 3,
+    "question": "When should remote employees be available?",
+    "expectedAnswer": "Remote employees must remain reachable during agreed working hours, through approved communication channels.",
+    "expectedEvidence": [
+      { "sourceFile": "Mixed_Text_and_Scanned_PDF_Test.pdf", "text": "Remote employees must remain reachable during agreed working" },
+      { "sourceFile": "Sample_Employee_Leave_Attendance_Policy.pdf", "text": "remain reachable through approved communication channels during working hours" }
+    ]
+  },
+  {
+    "id": 4,
+    "question": "Who should an employee notify when arriving more than 15 minutes late?",
+    "expectedAnswer": "The employee must notify their manager.",
+    "expectedEvidence": [
+      { "sourceFile": "Mixed_Text_and_Scanned_PDF_Test.pdf", "text": "Employees arriving more than 15 minutes late must notify their" }
     ]
   },
   {
     "id": 5,
-    "question": "What should employees do if the attendance system is unavailable?",
-    "expectedAnswer": "Employees should inform their reporting manager if the attendance system is unavailable.",
-    "expectedRelevantChunks": [
-      {
-        "sourceFile": "Mixed_Text_and_Scanned_PDF_Test.pdf",
-        "chunkIndex": 1
-      }
+    "question": "How should employees submit planned leave?",
+    "expectedAnswer": "Planned leave should be submitted in advance through the HR portal / approved leave-management system.",
+    "expectedEvidence": [
+      { "sourceFile": "Mixed_Text_and_Scanned_PDF_Test.pdf", "text": "Planned leave should be submitted through the HR portal in advance" },
+      { "sourceFile": "Sample_Employee_Leave_Attendance_Policy.pdf", "text": "submit planned leave requests through the approved leave-management system" }
     ]
   },
   {
     "id": 6,
-    "question": "When should remote employees be available?",
-    "expectedAnswer": "Remote employees must remain reachable during agreed working hours.",
-    "expectedRelevantChunks": [
-      {
-        "sourceFile": "Sample_Employee_Leave_Attendance_Policy.pdf",
-        "chunkIndex": 2
-      },
-      {
-        "sourceFile": "Sample_Employee_Leave_Attendance_Policy.pdf",
-        "chunkIndex": 3
-      }
+    "question": "what are the office timings?",
+    "expectedAnswer": "The standard working day is 9:30 AM to 6:30 PM, Monday through Friday.",
+    "expectedEvidence": [
+      { "sourceFile": "Mixed_Text_and_Scanned_PDF_Test.pdf", "text": "The standard working day is 9:30 AM to 6:30 PM, Monday through Friday" }
     ]
   },
   {
     "id": 7,
-    "question": "Who should an employee notify when arriving more than 15 minutes late?",
-    "expectedAnswer": "The employee must notify their manager.",
-    "expectedRelevantChunks": [
-      {
-        "sourceFile": "Mixed_Text_and_Scanned_PDF_Test.pdf",
-        "chunkIndex": 1
-      }
+    "question": "What do new joiners have to complete in their first week?",
+    "expectedAnswer": "New employees must complete identity verification, submit bank account details and review the employee handbook.",
+    "expectedEvidence": [
+      { "sourceFile": "Mixed_Text_and_Scanned_PDF_Test.pdf", "text": "complete identity verification, submit bank account details, and review the employee handbook" }
     ]
   },
   {
     "id": 8,
-    "question": "How should employees submit planned leave?",
-    "expectedAnswer": "Planned leave should be submitted through the HR portal in advance.",
-    "expectedRelevantChunks": [
-      {
-        "sourceFile": "Mixed_Text_and_Scanned_PDF_Test.pdf",
-        "chunkIndex": 1
-      }
+    "question": "What details should a planned leave request include?",
+    "expectedAnswer": "The proposed dates and a brief handover plan for time-sensitive work.",
+    "expectedEvidence": [
+      { "sourceFile": "Sample_Employee_Leave_Attendance_Policy.pdf", "text": "include the proposed dates and a brief handover plan" }
+    ]
+  },
+  {
+    "id": 9,
+    "question": "How do managers decide whether to approve a leave request?",
+    "expectedAnswer": "Managers review requests based on available leave balance, team coverage, business needs and applicable company rules.",
+    "expectedEvidence": [
+      { "sourceFile": "Sample_Employee_Leave_Attendance_Policy.pdf", "text": "Managers review requests based on available leave balance, team coverage, business needs" }
+    ]
+  },
+  {
+    "id": 10,
+    "question": "When is my leave actually approved?",
+    "expectedAnswer": "A request is not approved until the employee receives confirmation through the approved channel.",
+    "expectedEvidence": [
+      { "sourceFile": "Sample_Employee_Leave_Attendance_Policy.pdf", "text": "not approved until the employee receives confirmation through the approved channel" }
+    ]
+  },
+  {
+    "id": 11,
+    "question": "I woke up sick and can't come to work. What should I do?",
+    "expectedAnswer": "Notify your manager as soon as practical, preferably before the normal start time, and share the expected duration of absence.",
+    "expectedEvidence": [
+      { "sourceFile": "Sample_Employee_Leave_Attendance_Policy.pdf", "text": "notify their manager as soon as practical, preferably before the normal start time" }
+    ]
+  },
+  {
+    "id": 12,
+    "question": "Do I have to submit a medical certificate for sick leave?",
+    "expectedAnswer": "Medical documents are needed only when required by the applicable company policy, and are handled confidentially.",
+    "expectedEvidence": [
+      { "sourceFile": "Sample_Employee_Leave_Attendance_Policy.pdf", "text": "medical document or supporting information should be provided only when required" }
+    ]
+  },
+  {
+    "id": 13,
+    "question": "What handover should I do before going on leave?",
+    "expectedAnswer": "Update task status, identify urgent items, and share relevant work locations or contacts with the person covering.",
+    "expectedEvidence": [
+      { "sourceFile": "Sample_Employee_Leave_Attendance_Policy.pdf", "text": "update task status, identify urgent items, and share relevant work locations or contacts" }
+    ]
+  },
+  {
+    "id": 14,
+    "question": "What happens if I am asked to work on a public holiday?",
+    "expectedAnswer": "The manager should communicate the arrangement and any applicable compensatory time or payment according to the organization's rules.",
+    "expectedEvidence": [
+      { "sourceFile": "Sample_Employee_Leave_Attendance_Policy.pdf", "text": "communicate the arrangement and any applicable compensatory time or payment" }
+    ]
+  },
+  {
+    "id": 15,
+    "question": "Who should I ask if I'm not sure which leave category applies to me?",
+    "expectedAnswer": "Contact your manager or Human Resources.",
+    "expectedEvidence": [
+      { "sourceFile": "Sample_Employee_Leave_Attendance_Policy.pdf", "text": "contact their manager or Human Resources if they are unsure which leave category" }
+    ]
+  },
+  {
+    "id": 16,
+    "question": "What is the minimum password length?",
+    "expectedAnswer": "Passwords must be at least 14 characters long.",
+    "expectedEvidence": [
+      { "sourceFile": "Information_Security_Acceptable_Use_Policy.pdf", "text": "Passwords must be at least 14 characters long" }
+    ]
+  },
+  {
+    "id": 17,
+    "question": "How often do I need to change my password?",
+    "expectedAnswer": "Passwords do not expire on a fixed schedule; they must be changed immediately if they may have been exposed.",
+    "expectedEvidence": [
+      { "sourceFile": "Information_Security_Acceptable_Use_Policy.pdf", "text": "Passwords do not expire on a fixed schedule" }
+    ]
+  },
+  {
+    "id": 18,
+    "question": "Is 2FA required?",
+    "expectedAnswer": "Yes. Multi-factor authentication is mandatory for email, the VPN and all cloud applications.",
+    "expectedEvidence": [
+      { "sourceFile": "Information_Security_Acceptable_Use_Policy.pdf", "text": "Multi-factor authentication is mandatory for email, the VPN and all cloud applications" }
+    ]
+  },
+  {
+    "id": 19,
+    "question": "Someone from IT support called and asked for my password. Should I tell them?",
+    "expectedAnswer": "No. Never share your password; the IT Service Desk will never ask for it.",
+    "expectedEvidence": [
+      { "sourceFile": "Information_Security_Acceptable_Use_Policy.pdf", "text": "The IT Service Desk will never ask for your password" }
+    ]
+  },
+  {
+    "id": 20,
+    "question": "After how many minutes does my laptop screen lock?",
+    "expectedAnswer": "Screens lock automatically after 5 minutes of inactivity.",
+    "expectedEvidence": [
+      { "sourceFile": "Information_Security_Acceptable_Use_Policy.pdf", "text": "Screens must lock automatically after 5 minutes of inactivity" }
+    ]
+  },
+  {
+    "id": 21,
+    "question": "Can I plug my pen drive into my work laptop?",
+    "expectedAnswer": "No. Personal USB storage devices are prohibited on company laptops.",
+    "expectedEvidence": [
+      { "sourceFile": "Information_Security_Acceptable_Use_Policy.pdf", "text": "Personal USB storage devices are prohibited" }
+    ]
+  },
+  {
+    "id": 22,
+    "question": "How do I install a new application on my laptop?",
+    "expectedAnswer": "Only software from the company Software Center may be used; other software must be requested through the IT Service Desk portal and approved by IT.",
+    "expectedEvidence": [
+      { "sourceFile": "Information_Security_Acceptable_Use_Policy.pdf", "text": "Only software installed from the company Software Center may be used" }
+    ]
+  },
+  {
+    "id": 23,
+    "question": "Can I use the cafe wifi when working outside the office?",
+    "expectedAnswer": "Public Wi-Fi may be used only while the company VPN is connected.",
+    "expectedEvidence": [
+      { "sourceFile": "Information_Security_Acceptable_Use_Policy.pdf", "text": "may be used only while the VPN is connected" }
+    ]
+  },
+  {
+    "id": 24,
+    "question": "What should I do with a suspicious email?",
+    "expectedAnswer": "Report it with the Report Phishing button and do not click links or open attachments.",
+    "expectedEvidence": [
+      { "sourceFile": "Information_Security_Acceptable_Use_Policy.pdf", "text": "report suspicious emails using the Report Phishing button" }
+    ]
+  },
+  {
+    "id": 25,
+    "question": "What is the deadline for the annual security awareness training?",
+    "expectedAnswer": "31 March each year; new employees within their first 30 days.",
+    "expectedEvidence": [
+      { "sourceFile": "Information_Security_Acceptable_Use_Policy.pdf", "text": "complete the annual security awareness training by 31 March each year" }
+    ]
+  },
+  {
+    "id": 26,
+    "question": "What are the data classification levels?",
+    "expectedAnswer": "Public, Internal, Confidential and Restricted.",
+    "expectedEvidence": [
+      { "sourceFile": "Information_Security_Acceptable_Use_Policy.pdf", "text": "Public, Internal, Confidential and Restricted" }
+    ]
+  },
+  {
+    "id": 27,
+    "question": "Can I keep salary records on my personal laptop?",
+    "expectedAnswer": "No. Restricted information such as salary records must never be stored on personal devices.",
+    "expectedEvidence": [
+      { "sourceFile": "Information_Security_Acceptable_Use_Policy.pdf", "text": "must never be stored on personal devices" }
+    ]
+  },
+  {
+    "id": 28,
+    "question": "I lost my work laptop. What do I do?",
+    "expectedAnswer": "Report it to the IT Service Desk within 2 hours by calling extension 4357.",
+    "expectedEvidence": [
+      { "sourceFile": "Information_Security_Acceptable_Use_Policy.pdf", "text": "reported to the IT Service Desk within 2 hours by calling extension 4357" }
+    ]
+  },
+  {
+    "id": 29,
+    "question": "Am I allowed to paste company documents into a public AI chatbot?",
+    "expectedAnswer": "No, not into public AI tools that are not approved by the IT Department.",
+    "expectedEvidence": [
+      { "sourceFile": "Information_Security_Acceptable_Use_Policy.pdf", "text": "must not be uploaded to personal cloud storage or to public" }
+    ]
+  },
+  {
+    "id": 30,
+    "question": "A supplier emailed asking us to urgently change their bank account details. What should I do?",
+    "expectedAnswer": "Always verify the request by phone using a known number.",
+    "expectedEvidence": [
+      { "sourceFile": "Information_Security_Acceptable_Use_Policy.pdf", "text": "must always be verified by phone using a known number" }
+    ]
+  },
+  {
+    "id": 31,
+    "question": "How far in advance does business travel need to be approved?",
+    "expectedAnswer": "Manager approval in the travel portal at least 7 days before departure (14 days and department head approval for international travel).",
+    "expectedEvidence": [
+      { "sourceFile": "Travel_and_Expense_Reimbursement_Policy.pdf", "text": "manager approval in the travel portal at least 7 days before departure" }
+    ]
+  },
+  {
+    "id": 32,
+    "question": "Who approves an international trip and how early must I request it?",
+    "expectedAnswer": "The department head, at least 14 days before departure.",
+    "expectedEvidence": [
+      { "sourceFile": "Travel_and_Expense_Reimbursement_Policy.pdf", "text": "International travel requires approval from the department head and must be requested at least 14 days" }
+    ]
+  },
+  {
+    "id": 33,
+    "question": "Can I fly business class?",
+    "expectedAnswer": "Only for flights longer than 6 hours, with department head approval; otherwise economy.",
+    "expectedEvidence": [
+      { "sourceFile": "Travel_and_Expense_Reimbursement_Policy.pdf", "text": "Business class may be used for flights longer than 6 hours only with department head approval" }
+    ]
+  },
+  {
+    "id": 34,
+    "question": "What is the hotel limit per night in Mumbai?",
+    "expectedAnswer": "INR 6,000 per night (tier-1 city).",
+    "expectedEvidence": [
+      { "sourceFile": "Travel_and_Expense_Reimbursement_Policy.pdf", "text": "INR 6,000 in tier-1 cities" }
+    ]
+  },
+  {
+    "id": 35,
+    "question": "How much is the daily food allowance on a domestic trip?",
+    "expectedAnswer": "INR 1,500 per day.",
+    "expectedEvidence": [
+      { "sourceFile": "Travel_and_Expense_Reimbursement_Policy.pdf", "text": "daily meal allowance of INR 1,500 for domestic travel" }
+    ]
+  },
+  {
+    "id": 36,
+    "question": "Will the company pay for drinks at dinner?",
+    "expectedAnswer": "No. Alcohol is never reimbursed.",
+    "expectedEvidence": [
+      { "sourceFile": "Travel_and_Expense_Reimbursement_Policy.pdf", "text": "Alcohol is never reimbursed" }
+    ]
+  },
+  {
+    "id": 37,
+    "question": "What is the mileage rate if I drive my own car for work?",
+    "expectedAnswer": "INR 12 per kilometre.",
+    "expectedEvidence": [
+      { "sourceFile": "Travel_and_Expense_Reimbursement_Policy.pdf", "text": "INR 12 per kilometre" }
+    ]
+  },
+  {
+    "id": 38,
+    "question": "What is the deadline for submitting an expense claim?",
+    "expectedAnswer": "Within 30 days of returning from the trip.",
+    "expectedEvidence": [
+      { "sourceFile": "Travel_and_Expense_Reimbursement_Policy.pdf", "text": "within 30 days of returning from the trip" }
+    ]
+  },
+  {
+    "id": 39,
+    "question": "Do I need a receipt for small expenses?",
+    "expectedAnswer": "A receipt is required for every expense above INR 500.",
+    "expectedEvidence": [
+      { "sourceFile": "Travel_and_Expense_Reimbursement_Policy.pdf", "text": "A receipt is required for every expense above INR 500" }
+    ]
+  },
+  {
+    "id": 40,
+    "question": "I lost my taxi receipt. Can I still claim it?",
+    "expectedAnswer": "Yes, with a lost receipt declaration for expenses up to INR 2,000.",
+    "expectedEvidence": [
+      { "sourceFile": "Travel_and_Expense_Reimbursement_Policy.pdf", "text": "lost receipt declaration for expenses up to INR 2,000" }
+    ]
+  },
+  {
+    "id": 41,
+    "question": "How long does it take to get reimbursed after my claim is approved?",
+    "expectedAnswer": "Within 10 working days after approval, paid to the salary bank account.",
+    "expectedEvidence": [
+      { "sourceFile": "Travel_and_Expense_Reimbursement_Policy.pdf", "text": "reimbursed within 10 working days after approval" }
+    ]
+  },
+  {
+    "id": 42,
+    "question": "How much travel advance can I get?",
+    "expectedAnswer": "Up to 50 percent of the estimated trip cost, requested at least 5 working days before departure.",
+    "expectedEvidence": [
+      { "sourceFile": "Travel_and_Expense_Reimbursement_Policy.pdf", "text": "travel advance of up to 50 percent of the estimated trip cost" }
+    ]
+  },
+  {
+    "id": 43,
+    "question": "Who is eligible for a corporate credit card?",
+    "expectedAnswer": "Employees who travel more than 4 times a year.",
+    "expectedEvidence": [
+      { "sourceFile": "Travel_and_Expense_Reimbursement_Policy.pdf", "text": "travel more than 4 times a year may apply for a corporate credit card" }
+    ]
+  },
+  {
+    "id": 44,
+    "question": "Can I add a few vacation days to my business trip?",
+    "expectedAnswer": "Yes, if the personal leave is approved in the leave-management system before booking; extra costs are paid by the employee.",
+    "expectedEvidence": [
+      { "sourceFile": "Travel_and_Expense_Reimbursement_Policy.pdf", "text": "extend a business trip with personal leave, provided the leave is approved through the leave-management system" }
+    ]
+  },
+  {
+    "id": 45,
+    "question": "Who pays if I get a speeding ticket during a business trip?",
+    "expectedAnswer": "The employee. Traffic fines are always the employee's responsibility.",
+    "expectedEvidence": [
+      { "sourceFile": "Travel_and_Expense_Reimbursement_Policy.pdf", "text": "Traffic fines and parking penalties are always the employee's responsibility" }
+    ]
+  },
+  {
+    "id": 46,
+    "question": "What security rules apply when I work from home?",
+    "expectedAnswer": "Connect through the company VPN, and follow information security requirements using approved devices, applications and access methods.",
+    "expectedEvidence": [
+      { "sourceFile": "Information_Security_Acceptable_Use_Policy.pdf", "text": "connect to company systems through the company VPN" },
+      { "sourceFile": "Sample_Employee_Leave_Attendance_Policy.pdf", "text": "follow the organization's information security requirements and use approved devices" }
+    ]
+  },
+  {
+    "id": 47,
+    "question": "Can I give my password to the colleague covering for me while I'm on leave?",
+    "expectedAnswer": "No. Employees must never share their password, including during leave handover.",
+    "expectedEvidence": [
+      { "sourceFile": "Sample_Employee_Leave_Attendance_Policy.pdf", "text": "avoid sharing passwords or personal access credentials" },
+      { "sourceFile": "Information_Security_Acceptable_Use_Policy.pdf", "text": "must never share their password with anyone" }
+    ]
+  },
+  {
+    "id": 48,
+    "question": "What is the company dress code?",
+    "expectedAnswer": "I could not find this information in the uploaded documents.",
+    "answerable": false
+  },
+  {
+    "id": 49,
+    "question": "How many weeks of maternity leave do employees get?",
+    "expectedAnswer": "I could not find this information in the uploaded documents.",
+    "answerable": false
+  },
+  {
+    "id": 50,
+    "question": "What is the notice period when resigning?",
+    "expectedAnswer": "I could not find this information in the uploaded documents.",
+    "answerable": false
+  },
+  {
+    "id": 51,
+    "question": "Does the company provide health insurance for employees?",
+    "expectedAnswer": "I could not find this information in the uploaded documents.",
+    "answerable": false
+  },
+  {
+    "id": 52,
+    "question": "What is the hotel limit per night in London?",
+    "expectedAnswer": "The policy gives a USD 200 per night limit for international travel, but does not name London specifically.",
+    "expectedEvidence": [
+      { "sourceFile": "Travel_and_Expense_Reimbursement_Policy.pdf", "text": "USD 200 per night" }
     ]
   }
 ]

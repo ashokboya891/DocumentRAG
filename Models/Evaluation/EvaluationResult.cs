@@ -8,6 +8,12 @@
 
         public string SearchQuery { get; set; } = string.Empty;
 
+        /// <summary>False for questions the documents cannot answer (retrieval metrics are not meaningful).</summary>
+        public bool Answerable { get; set; } = true;
+
+        /// <summary>All queries used for retrieval (original, rewrite or multi-query variants).</summary>
+        public List<string> SearchQueries { get; set; } = [];
+
         // Reranking
         public string RerankingMode { get; set; } = string.Empty;
 

@@ -15,6 +15,8 @@ public record RetrievalSettings
     public int? FinalTopK { get; init; }
     public string? RerankingMode { get; init; }
     public bool? EnableQueryRewriting { get; init; }
+    public float? RewriteBelowVectorScore { get; init; }
+    public int? MultiQueryCount { get; init; }
     public bool? UseKeywordSearch { get; init; }
     public bool? UseParentContext { get; init; }
     public Guid? DocumentId { get; init; }
@@ -24,6 +26,9 @@ public class CandidateSet
 {
     public string OriginalQuestion { get; init; } = string.Empty;
     public string SearchQuery { get; set; } = string.Empty;
+
+    /// <summary>Every query that was searched: the original first, then rewrites / variants.</summary>
+    public List<string> SearchQueries { get; set; } = [];
 
     /// <summary>Fused (RRF) candidates, best first, ready for reranking.</summary>
     public List<RetrievedChunk> Candidates { get; set; } = [];
@@ -124,22 +129,28 @@ public class RetrievalPipeline
         var candidateK = Math.Max(1, settings.CandidateK ?? _options.CandidateK);
         var rerankCandidateK = Math.Max(1, settings.RerankCandidateK ?? _options.RerankCandidateK);
         var rewrite = settings.EnableQueryRewriting ?? _options.EnableQueryRewriting;
+        var multiQueryCount = Math.Max(0, settings.MultiQueryCount ?? _options.MultiQueryCount);
+        var expand = rewrite || multiQueryCount > 0;
         var useKeyword = settings.UseKeywordSearch ?? true;
 
-        var set = new CandidateSet { OriginalQuestion = question, SearchQuery = question };
+        var set = new CandidateSet { OriginalQuestion = question, SearchQuery = question, SearchQueries = [question] };
         var total = Stopwatch.StartNew();
 
-        // Rewriting is an LLM call (the slowest retrieval step).
+        // Query expansion (single rewrite, or multi-query variants) is an LLM call, the
+        // slowest retrieval step.
         //  - Adaptive (RewriteBelowVectorScore > 0): search the original question first
-        //    (~0.2 s) and only rewrite when it retrieves poorly.
-        //  - Always (threshold 0): rewrite concurrently with the original search.
-        var rewriteThreshold = _options.RewriteBelowVectorScore;
-        var adaptive = rewrite && rewriteThreshold > 0;
+        //    (~0.2 s) and only expand when it retrieves poorly.
+        //  - Always (threshold 0): expand concurrently with the original search.
+        var expandThreshold = settings.RewriteBelowVectorScore ?? _options.RewriteBelowVectorScore;
+        var adaptive = expand && expandThreshold > 0;
 
-        Task<string> StartRewrite() =>
-            Timed(set, "QueryRewriting", () => _queryRewritingService.RewriteQueryAsync(question, cancellationToken));
+        Task<List<string>> StartExpansion() => multiQueryCount > 0
+            ? Timed(set, "MultiQueryGeneration", () =>
+                _queryRewritingService.GenerateQueryVariantsAsync(question, multiQueryCount, cancellationToken))
+            : Timed(set, "QueryRewriting", async () =>
+                new List<string> { await _queryRewritingService.RewriteQueryAsync(question, cancellationToken) });
 
-        var rewriteTask = rewrite && !adaptive ? StartRewrite() : null;
+        var expansionTask = expand && !adaptive ? StartExpansion() : null;
 
         var originalLists = await SearchAsync(question, "Original", candidateK, useKeyword, settings.DocumentId, set, cancellationToken);
 
@@ -147,13 +158,19 @@ public class RetrievalPipeline
         {
             var originalTop = originalLists.Vector.Count == 0 ? 0 : originalLists.Vector.Max(c => c.VectorScore);
 
-            if (originalTop < rewriteThreshold)
-                rewriteTask = StartRewrite();
+            if (originalTop < expandThreshold)
+                expansionTask = StartExpansion();
             else
                 set.RewriteSkipped = true;
         }
 
-        var rewritten = rewriteTask == null ? question : await rewriteTask;
+        List<string> expansions = expansionTask == null ? [] : await expansionTask;
+
+        var queries = expansions
+            .Select(q => q.Trim())
+            .Where(q => q.Length > 0 && !string.Equals(q, question.Trim(), StringComparison.OrdinalIgnoreCase))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
 
         var lists = new List<(List<RetrievedChunk>, double)>
         {
@@ -164,24 +181,31 @@ public class RetrievalPipeline
         var allVector = new List<RetrievedChunk>(originalLists.Vector);
         var keywordHits = originalLists.Keyword.Count;
 
-        if (rewriteTask != null && !string.Equals(rewritten.Trim(), question.Trim(), StringComparison.OrdinalIgnoreCase))
+        if (queries.Count > 0)
         {
-            set.SearchQuery = rewritten;
+            set.SearchQuery = queries[0];
+            set.SearchQueries.AddRange(queries);
 
-            var rewrittenLists = await SearchAsync(rewritten, "Rewritten", candidateK, useKeyword, settings.DocumentId, set, cancellationToken);
+            // All expanded queries are searched in parallel.
+            var expandedLists = await Task.WhenAll(queries.Select((query, i) =>
+                SearchAsync(
+                    query,
+                    multiQueryCount > 0 ? $"Variant{i + 1}" : "Rewritten",
+                    candidateK, useKeyword, settings.DocumentId, set, cancellationToken)));
 
-            if (_options.SearchWithOriginalAndRewritten)
+            // A single rewrite may replace the original; multi-query always keeps it,
+            // since the variants are meant to add recall, not to replace the question.
+            if (!_options.SearchWithOriginalAndRewritten && multiQueryCount == 0)
+                lists.Clear();
+
+            foreach (var expanded in expandedLists)
             {
-                lists.Add((rewrittenLists.Vector, _options.Rrf.VectorWeight));
-                lists.Add((rewrittenLists.Keyword, _options.Rrf.KeywordWeight));
-            }
-            else
-            {
-                lists = [(rewrittenLists.Vector, _options.Rrf.VectorWeight), (rewrittenLists.Keyword, _options.Rrf.KeywordWeight)];
-            }
+                lists.Add((expanded.Vector, _options.Rrf.VectorWeight));
+                lists.Add((expanded.Keyword, _options.Rrf.KeywordWeight));
 
-            allVector.AddRange(rewrittenLists.Vector);
-            keywordHits += rewrittenLists.Keyword.Count;
+                allVector.AddRange(expanded.Vector);
+                keywordHits += expanded.Keyword.Count;
+            }
         }
 
         var fusionTimer = Stopwatch.StartNew();

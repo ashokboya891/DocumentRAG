@@ -147,7 +147,14 @@ public static class AnswerHeuristics
     [
         "could not find this information",
         "not available in the provided",
-        "does not contain information"
+        "does not contain information",
+        "do not contain information",
+        "no mention of",
+        "not mentioned in",
+        "does not mention",
+        "do not mention",
+        "no information about",
+        "no information on"
     ];
 
     /// <summary>

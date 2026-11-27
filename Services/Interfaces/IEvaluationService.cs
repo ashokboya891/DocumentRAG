@@ -13,5 +13,8 @@ namespace DocumentRAG.Services.Interfaces
         Task<AggregateEvaluationReport> CompareAsync(
             EvaluationRequest request,
             CancellationToken cancellationToken = default);
+
+        /// <summary>Check every dataset label against the indexed chunks (stale labels, missing documents).</summary>
+        Task<DatasetValidationReport> ValidateDatasetAsync(CancellationToken cancellationToken = default);
     }
 }

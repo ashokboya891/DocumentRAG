@@ -21,10 +21,16 @@ namespace DocumentRAG.Services.Interfaces
             List<RetrievedChunk> retrievedChunks,
             List<ExpectedRelevantChunk> expectedRelevantChunks);
 
-        /// <summary>Precision, Recall, Hit Rate, MRR and nDCG at K in one pass.</summary>
+        /// <summary>Precision, Recall, Hit Rate, MRR and nDCG at K against (sourceFile, chunkIndex) labels.</summary>
         RetrievalMetrics Calculate(
             List<RetrievedChunk> retrievedChunks,
             List<ExpectedRelevantChunk> expectedRelevantChunks,
+            int k);
+
+        /// <summary>Metrics against a test case's labels: evidence quotes when present, otherwise chunk labels.</summary>
+        RetrievalMetrics Calculate(
+            List<RetrievedChunk> retrievedChunks,
+            EvaluationTestCase testCase,
             int k);
     }
 }

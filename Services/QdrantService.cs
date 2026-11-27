@@ -202,6 +202,48 @@ public class QdrantService : IQdrantService
     }
 
     /// <summary>
+    /// All indexed chunks (paged scroll). Used to validate evaluation labels.</summary>
+    public async Task<List<RetrievedChunk>> GetAllChunksAsync(CancellationToken cancellationToken = default)
+    {
+        var chunks = new List<RetrievedChunk>();
+        object? offset = null;
+
+        do
+        {
+            var request = new Dictionary<string, object?>
+            {
+                ["limit"] = 256,
+                ["with_payload"] = true,
+                ["with_vector"] = false
+            };
+
+            if (offset != null)
+                request["offset"] = offset;
+
+            var response = await _httpClient.PostAsJsonAsync(Path("points/scroll"), request, cancellationToken);
+            response.EnsureSuccessStatusCode();
+
+            var result = (await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken)).GetProperty("result");
+
+            foreach (var point in result.GetProperty("points").EnumerateArray())
+            {
+                var payload = point.GetProperty("payload").Deserialize<QdrantSearchPayload>(JsonOptions);
+                var chunk = payload == null ? null : ToChunk(payload, 0);
+
+                if (chunk != null)
+                    chunks.Add(chunk);
+            }
+
+            offset = result.TryGetProperty("next_page_offset", out var next) && next.ValueKind != JsonValueKind.Null
+                ? next.Clone()
+                : null;
+        }
+        while (offset != null);
+
+        return chunks;
+    }
+
+    /// <summary>
     /// Keyword retrieval with real BM25 ranking.
     /// Qdrant's full-text index finds candidate points that contain any query term;
     /// BM25 (with collection-level document frequencies from the count API) ranks them.

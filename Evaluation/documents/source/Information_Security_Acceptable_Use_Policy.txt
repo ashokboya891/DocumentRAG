@@ -1,0 +1,41 @@
+Information Security and Acceptable Use Policy
+
+Sample Company Policy Document - IT Department
+
+1. Purpose and scope
+This policy describes how employees, contractors and interns must protect company information and use company devices, accounts and networks. It applies to every laptop, mobile phone, application and cloud service that the company provides, and to personal devices whenever they are used to access company information. The IT Department owns this policy and reviews it once a year.
+
+2. Passwords and authentication
+Passwords must be at least 14 characters long and must not reuse any of the last 10 passwords. A passphrase made of several unrelated words is recommended because it is long and easy to remember. Passwords do not expire on a fixed schedule; they must be changed immediately if there is any sign that they have been exposed. Multi-factor authentication is mandatory for email, the VPN and all cloud applications. Employees must never share their password with anyone, including colleagues, managers or IT support staff. The IT Service Desk will never ask for your password by phone, chat or email. Password managers approved by the IT Department may be used to store work passwords.
+
+3. Device security
+All company laptops are protected with full-disk encryption, which must not be disabled. Screens must lock automatically after 5 minutes of inactivity, and employees should lock their screen manually whenever they leave their desk. Only software installed from the company Software Center may be used; requests for other software must be raised through the IT Service Desk portal and approved by the IT Department. Personal USB storage devices are prohibited on company laptops. Security updates are installed automatically and a laptop must be restarted within 3 days when an update requires it.
+
+4. Remote access and working outside the office
+When working from home or any location outside the office, employees must connect to company systems through the company VPN. Public Wi-Fi networks, for example in cafes, hotels and airports, may be used only while the VPN is connected. Company laptops must not be used by family members or friends. Employees should position their screen so that confidential information cannot be read by other people in public places, and must not leave devices unattended in vehicles.
+
+5. Email and phishing
+Phishing emails try to trick employees into revealing passwords, opening malicious attachments or making payments. Employees must report suspicious emails using the Report Phishing button in the email client and must not click links or open attachments in those emails. The IT Security team reviews every report within 1 business day. Requests to change supplier bank details or to make urgent payments must always be verified by phone using a known number. All employees must complete the annual security awareness training by 31 March each year; new employees must complete it within their first 30 days.
+
+6. Data classification
+Company information is classified into four levels: Public, Internal, Confidential and Restricted. Public information may be shared freely. Internal information is for employees only. Confidential information, such as contracts and customer lists, may be shared only with people who need it for their work. Restricted information, such as customer payment data and salary records, must never be stored on personal devices and must be encrypted before it is sent outside the company. When in doubt, employees should treat information as Confidential.
+
+7. Lost or stolen devices
+A lost or stolen laptop or phone must be reported to the IT Service Desk within 2 hours by calling extension 4357. The IT Department will lock the device and, where necessary, erase it remotely. If the device was stolen, the employee should also file a police report and share the report number with the IT Service Desk. Employees are not charged for a lost device when it is reported promptly and the loss was not caused by negligence.
+
+8. Security incidents
+A security incident is any event that may expose company information, for example malware, an account that may be compromised, or confidential data sent to the wrong person. Incidents must be reported immediately through the IT Service Desk portal, or by phone on extension 4357 outside business hours. Employees must not try to investigate or fix an incident themselves, and must not delete any evidence.
+
+9. Acceptable use
+Company devices and networks are provided for business purposes. Limited personal use, such as reading the news during a break, is allowed when it does not interfere with work or create a security risk. The following are prohibited: installing unapproved software, cryptocurrency mining, accessing illegal or offensive content, sharing company information on personal social media, and attempting to bypass security controls such as the VPN or antivirus software.
+
+10. Data storage and backups
+Work files must be stored on the company cloud drive, not only on the laptop. Files on the company cloud drive are backed up every day, and deleted files can be recovered for 30 days. Company information must not be uploaded to personal cloud storage or to public AI tools that are not approved by the IT Department.
+
+11. Monitoring and privacy
+The company may monitor company devices, accounts and networks to protect its systems and information, in line with applicable law. Monitoring is carried out by authorised IT Security staff only, and the results are used only for security, compliance and investigation purposes.
+
+12. Violations
+Breaking this policy may lead to the loss of system access and to disciplinary action under the company's normal people-management process. Serious or deliberate violations may also be reported to the authorities.
+
+End of sample policy

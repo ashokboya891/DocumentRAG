@@ -41,6 +41,13 @@ public class RagOptions
     public float RewriteBelowVectorScore { get; set; } = 0.45f;
 
     /// <summary>
+    /// Multi-query retrieval: instead of one rewrite, generate this many alternative
+    /// phrasings (one LLM call), search each, and fuse all lists with RRF.
+    /// 0 = off (single rewrite). Uses the same adaptive trigger as rewriting.
+    /// </summary>
+    public int MultiQueryCount { get; set; } = 0;
+
+    /// <summary>
     /// Cache identical /documents/search responses for this many minutes (0 disables).
     /// The cache is cleared whenever a document is uploaded.
     /// </summary>

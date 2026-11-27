@@ -24,6 +24,8 @@ namespace DocumentRAG.Services.Interfaces
 
         Task<Guid?> GetDocumentIdByFileNameAsync(string fileName);
 
+        Task<List<RetrievedChunk>> GetAllChunksAsync(CancellationToken cancellationToken = default);
+
         Task<List<RetrievedChunk>> SearchKeywordChunksAsync(
             string question,
             int topK = 3,

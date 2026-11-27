@@ -30,9 +30,13 @@
 
         public int TestCases { get; set; }
 
+        public int AnswerableCases { get; set; }
+
+        public int UnanswerableCases { get; set; }
+
         public int RerankFallbackCount { get; set; }
 
-        // Retrieval
+        // Retrieval (answerable cases only)
         public double AveragePrecisionAtK { get; set; }
 
         public double AverageRecallAtK { get; set; }
@@ -56,7 +60,11 @@
 
         public double? AnswerCorrectnessRate { get; set; }
 
+        /// <summary>Answerable questions answered with "not found" (lower is better).</summary>
         public double? AbstentionRate { get; set; }
+
+        /// <summary>Unanswerable questions correctly answered with "not found" (higher is better).</summary>
+        public double? CorrectAbstentionRate { get; set; }
 
         // Alternate (child) context, when compared
         public double? ChildContextFaithfulnessRate { get; set; }
