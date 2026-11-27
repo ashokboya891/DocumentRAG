@@ -48,10 +48,15 @@ public class QdrantService : IQdrantService
 
 
     public async Task<List<RetrievedChunk>> SearchSimilarChunksAsync(
-        float[] queryEmbedding,
-        int topK = 3,
-        Guid? documentId = null)
+     float[] queryEmbedding,
+     int topK = 3,
+     Guid? documentId = null,
+     float? minimumSimilarityScore = null)
     {
+
+        var effectiveThreshold =
+    minimumSimilarityScore ?? MinimumSimilarityScore;
+
         object? filter = null;
 
         // 1. Apply document filter only when documentId is provided
@@ -100,7 +105,7 @@ public class QdrantService : IQdrantService
             $"Search document filter: {documentId?.ToString() ?? "All documents"}");
 
         Console.WriteLine(
-            $"Minimum similarity threshold: {MinimumSimilarityScore}");
+      $"Minimum similarity threshold: {effectiveThreshold}");
 
         var filteredChunks = new List<RetrievedChunk>();
 
@@ -114,7 +119,7 @@ public class QdrantService : IQdrantService
                 $"Passed: {point.Score >= MinimumSimilarityScore}");
 
             // 5. Apply similarity threshold
-            if (point.Score < MinimumSimilarityScore)
+            if (point.Score < effectiveThreshold)
                 continue;
 
             // 6. Validate parent metadata

@@ -35,6 +35,9 @@
         public double FailureRate { get; set; }
 
         public int FaithfulnessEvaluatedCount { get; set; }
+
+        // Average response time across all test cases
+        public double AverageResponseTimeMilliseconds { get; set; }
     }
 
 }

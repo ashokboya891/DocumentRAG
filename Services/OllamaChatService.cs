@@ -85,24 +85,27 @@ public class OllamaChatService : IChatCompletionService
             ?? "Unable to generate an answer.";
     }
 
-
     public async Task<string> GenerateCompletionAsync(string prompt)
     {
         var request = new
         {
-            model = "llama3.2:1b",
+            model = "gemma3:4b",
             messages = new[]
-        {
-        new
-        {
-            role = "user",
-            content = prompt
-        }
-         },
+            {
+            new
+            {
+                role = "user",
+                content = prompt
+            }
+        },
             stream = false,
+
+            // Ask Ollama to return valid JSON.
+            format = "json",
+
             options = new
             {
-                temperature = 0.1,
+                temperature = 0,
                 num_predict = 300
             }
         };
@@ -126,13 +129,19 @@ public class OllamaChatService : IChatCompletionService
             throw new HttpRequestException(
                 $"Ollama request failed: {(int)response.StatusCode} - {errorBody}");
         }
+
         var result = await response.Content
             .ReadFromJsonAsync<OllamaChatResponse>();
 
         Console.WriteLine("Ollama completion: result generated");
 
-        return result?.Message?.Content
-            ?? string.Empty;
+        var content = result?.Message?.Content ?? string.Empty;
+
+        Console.WriteLine("========== OLLAMA COMPLETION OUTPUT ==========");
+        Console.WriteLine(content);
+        Console.WriteLine("==============================================");
+
+        return content;
     }
 
     private class OllamaChatResponse

@@ -92,11 +92,12 @@ public class RerankingService : IRerankingService
 
             // Validate that every chunk has exactly one valid score.
             if (results.Count != chunks.Count ||
-                results.Any(x =>
-                    x.Index < 0 ||
-                    x.Index >= chunks.Count ||
-                    x.Score < 0 ||
-                    x.Score > 1) ||
+               results.Any(x =>
+    x.Index < 0 ||
+    x.Index >= chunks.Count ||
+    !float.IsFinite(x.Score) ||
+    x.Score < 0 ||
+    x.Score > 1) ||
                 results.Select(x => x.Index).Distinct().Count()
                     != chunks.Count)
             {
@@ -105,6 +106,8 @@ public class RerankingService : IRerankingService
 
                 return FallbackToQdrantRanking(chunks, topK);
             }
+            Console.WriteLine(
+    $"LLM reranking successful. Scored {results.Count} chunks.");
 
             var rerankedChunks = results
                 .OrderByDescending(x => x.Score)

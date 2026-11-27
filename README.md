@@ -2,6 +2,68 @@ Don't worry. **I found your earlier GenAI syllabus in our previous learning conv
 
 Your original roadmap had **9 major stages**, not just the 7 stages in the recent Copilot report.
 
+==============
+(c) Microsoft Corporation. All rights reserved.
+
+C:\Users\91891>ollama ps
+NAME           ID              SIZE      PROCESSOR          CONTEXT    RUNNER      UNTIL
+llama3.2:1b    baf6a787fdff    1.5 GB    100% GPU           4096       llamacpp    4 minutes from now
+gemma3:4b      68ceab7e468a    3.5 GB    54%/46% CPU/GPU    4096       llamacpp    4 minutes from now
+
+C:\Users\91891>ollama list
+NAME                 ID              SIZE      MODIFIED
+gemma3:4b            68ceab7e468a    3.4 GB    33 hours ago
+qwen2.5:0.5b         a8b0c5157701    397 MB    34 hours ago
+llama3.2:1b          baf6a787fdff    1.3 GB    34 hours ago
+llama3.2:3b          a80c4f17acd5    2.0 GB    34 hours ago
+all-minilm:latest    1b226e2802db    45 MB     34 hours ago
+
+------------------
+Microsoft Windows [Version 10.0.26300.10075]
+(c) Microsoft Corporation. All rights reserved.
+
+C:\Agentic AI\agents\CrossEncoderService>python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+C:\Users\91891\AppData\Local\Programs\Python\Python312\python.exe: No module named uvicorn
+
+C:\Agentic AI\agents\CrossEncoderService>py -3.12 -m venv venv
+
+C:\Agentic AI\agents\CrossEncoderService>python -c "import sys; print(sys.executable)"
+C:\Users\91891\AppData\Local\Programs\Python\Python312\python.exe
+
+C:\Agentic AI\agents\CrossEncoderService>venv\Scripts\activate.bat
+
+(venv) C:\Agentic AI\agents\CrossEncoderService>python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+INFO:     Started server process [13012]
+INFO:     Waiting for application startup.
+Loading Cross-Encoder model: cross-encoder/ms-marco-MiniLM-L-6-v2
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+Loading weights: 100%|██████████████████████████████████████████████████████████████| 105/105 [00:00<00:00, 378.60it/s]
+Cross-Encoder model loaded successfully!
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:8000 (Press CTRL+C to quit)
+
+
+
+Microsoft Windows [Version 10.0.26300.10075]
+(c) Microsoft Corporation. All rights reserved.
+
+C:\Agentic AI\agents\CrossEncoderService>python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+C:\Users\91891\AppData\Local\Programs\Python\Python312\python.exe: No module named uvicorn
+
+C:\Agentic AI\agents\CrossEncoderService>py -3.12 -m venv venv
+
+C:\Agentic AI\agents\CrossEncoderService>python -c "import sys; print(sys.executable)"
+C:\Users\91891\AppData\Local\Programs\Python\Python312\python.exe
+
+C:\Agentic AI\agents\CrossEncoderService>venv\Scripts\activate.bat
+
+(venv) C:\Agentic AI\agents\CrossEncoderService>
+------------------------------
+C:\Users\91891\CrossEncoderService>python -c "import sys; print(sys.executable)"
+
+C:\Users\91891\AppData\Local\Programs\Python\Python312\python.exe
+
+C:\Users\91891\CrossEncoderService>venv\Scripts\activate.bat
 
 python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 

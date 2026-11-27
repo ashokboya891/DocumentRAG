@@ -40,5 +40,9 @@ namespace DocumentRAG.Models.Evaluation
 
         // Failure analysis
         public FailureAnalysisResult FailureAnalysis { get; set; } = new();
+
+        // Response time
+        public double ResponseTimeMilliseconds { get; set; }
+
     }
 }

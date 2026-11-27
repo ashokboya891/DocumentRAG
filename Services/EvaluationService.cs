@@ -2,6 +2,7 @@
 using DocumentRAG.Models;
 using DocumentRAG.Models.Evaluation;
 using DocumentRAG.Services.Interfaces;
+using System.Diagnostics;
 using System.Text.Json;
 
 namespace DocumentRAG.Services;
@@ -84,6 +85,9 @@ public class EvaluationService : IEvaluationService
 
         foreach (var testCase in testCases)
         {
+            var stopwatch = Stopwatch.StartNew();
+
+            // Step 1: Generate question embedding
             // Step 1: Generate question embedding
             var embeddings =
                 await _embeddingService.GenerateEmbeddingsAsync(
@@ -99,9 +103,10 @@ public class EvaluationService : IEvaluationService
             var candidateK = Math.Max(request.TopK * 3, request.TopK);
 
             var retrievedChunks =
-                await _qdrantService.SearchSimilarChunksAsync(
-                    embeddings[0],
-                    candidateK);
+                    await _qdrantService.SearchSimilarChunksAsync(
+                         embeddings[0],
+                        candidateK,
+                        minimumSimilarityScore: 0.30f);
 
             Console.WriteLine(
                 $"TestCase: {testCase.Id} | Qdrant candidates: {retrievedChunks.Count}");
@@ -223,6 +228,11 @@ public class EvaluationService : IEvaluationService
                     testCase.Question,
                     parentChunks);
 
+            stopwatch.Stop();
+
+            var responseTimeMilliseconds =
+                stopwatch.Elapsed.TotalMilliseconds;
+
             // Step 10: Prepare parent context
             var parentContextText = string.Join(
                 "\n\n",
@@ -265,6 +275,7 @@ public class EvaluationService : IEvaluationService
             // Step 14: Create individual evaluation result
             var evaluationResult = new EvaluationResult
             {
+                ResponseTimeMilliseconds = responseTimeMilliseconds,
                 TestCaseId = testCase.Id,
                 Question = testCase.Question,
 
@@ -306,6 +317,8 @@ public class EvaluationService : IEvaluationService
         var report = new AggregateEvaluationReport
         {
             TotalTestCases = results.Count,
+
+            AverageResponseTimeMilliseconds = results.Count > 0 ? results.Average(x => x.ResponseTimeMilliseconds) : 0,
 
             AveragePrecisionAtK = results.Count > 0
                 ? results.Average(x => x.PrecisionAtK)
