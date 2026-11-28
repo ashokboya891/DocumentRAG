@@ -88,6 +88,46 @@ public class EvaluationRegressionTests(EvaluationFixture fixture) : IClassFixtur
         Assert.True(failures.Count == 0, "Question routing regressed:\n" + string.Join("\n", failures));
     }
 
+    /// <summary>
+    /// Section 6.4: with function calling, the MODEL must choose to call
+    /// search_documents for a policy question and answer from its result.
+    /// </summary>
+    [Fact]
+    public async Task SemanticKernel_FunctionCalling_SearchesAndCites()
+    {
+        SkipIfUnavailable();
+
+        var response = await fixture.PostAsync("/sk/ask", new
+        {
+            question = "What is the mileage rate if I drive my own car for work?",
+            invocation = "auto"
+        });
+
+        var calls = response.GetProperty("toolCalls").EnumerateArray().ToList();
+        var answer = response.GetProperty("answer").GetString() ?? string.Empty;
+
+        Assert.Contains(calls, c => c.GetProperty("function").GetString() == "search_documents");
+        Assert.Contains("12", answer);
+    }
+
+    [Fact]
+    public async Task SemanticKernel_StructuredOutput_ClassifiesQuestions()
+    {
+        SkipIfUnavailable();
+
+        foreach (var (question, category) in new[]
+                 {
+                     ("Is 2FA required?", "CompanyPolicy"),
+                     ("What is the capital of France?", "GeneralKnowledge")
+                 })
+        {
+            var response = await fixture.PostAsync("/sk/classify", new { question });
+
+            Assert.True(response.GetProperty("parsed").GetBoolean(), $"Unparseable: {response.GetProperty("raw").GetString()}");
+            Assert.Equal(category, response.GetProperty("classification").GetProperty("category").GetString());
+        }
+    }
+
     [Fact]
     public async Task AnswerQuality_DoesNotRegress()
     {

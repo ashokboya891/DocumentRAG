@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "description": "Classifies a question as CompanyPolicy, GeneralKnowledge, SmallTalk or Unclear, returning structured JSON.",
+  "execution_settings": {
+    "default": {
+      "max_tokens": 150,
+      "temperature": 0
+    }
+  },
+  "input_variables": [
+    {
+      "name": "question",
+      "description": "The user's question.",
+      "is_required": true
+    }
+  ]
+}

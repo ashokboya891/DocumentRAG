@@ -1,6 +1,329 @@
-@DocumentRAG_HostAddress = http://localhost:5017
+@host = http://localhost:5017
 
-GET {{DocumentRAG_HostAddress}}/weatherforecast/
-Accept: application/json
+# =====================================================================
+# DocumentRAG — manual test scenarios (click "Send Request" above each)
+# Start first: Ollama, Qdrant (docker start qdrant), Cross-Encoder (:8000),
+# then `dotnet run`. Every scenario lists the EXPECTED result.
+# =====================================================================
+
+
+### ---------- 1. HEALTH ----------
+# Expect: status Healthy (Degraded if the Cross-Encoder is off)ś
+GET {{host}}/health
+
+
+### ---------- 2. INGESTION ----------
+
+### 2.1 Upload a PDF  -> expect chunk count, timings
+POST {{host}}/documents/upload
+Content-Type: multipart/form-data; boundary=rag
+
+--rag
+Content-Disposition: form-data; name="file"; filename="Travel_and_Expense_Reimbursement_Policy.pdf"
+Content-Type: application/pdf
+
+< ./Evaluation/documents/Travel_and_Expense_Reimbursement_Policy.pdf
+--rag--
+
+### 2.2 Same PDF again  -> expect "already exists" (hash duplicate check), no re-indexing
+POST {{host}}/documents/upload
+Content-Type: multipart/form-data; boundary=rag
+
+--rag
+Content-Disposition: form-data; name="file"; filename="Travel_and_Expense_Reimbursement_Policy.pdf"
+Content-Type: application/pdf
+
+< ./Evaluation/documents/Travel_and_Expense_Reimbursement_Policy.pdf
+--rag--
+
+### 2.3 Wrong file type  -> expect 400 "Only PDF, JPG and PNG files are supported."
+POST {{host}}/documents/upload
+Content-Type: multipart/form-data; boundary=rag
+
+--rag
+Content-Disposition: form-data; name="file"; filename="notes.txt"
+Content-Type: text/plain
+
+hello
+--rag--
+
+
+### ---------- 3. SEARCH: ANSWERED FROM DOCUMENTS (answerMode = UploadedDocuments) ----------
+
+### 3.1 Exact fact  -> "INR 12 per kilometre"
+POST {{host}}/documents/search
+Content-Type: application/json
+
+{ "question": "What is the mileage rate if I drive my own car for work?" }
+
+### 3.2 Number lookup  -> "at least 14 characters"
+POST {{host}}/documents/search
+Content-Type: application/json
+
+{
+  "question": "What is the minimum password length?",
+  "includeDiagnostics": true
+}
+
+### 3.3 Abbreviation  -> MFA is mandatory (email, VPN, cloud apps)
+POST {{host}}/documents/search
+Content-Type: application/json
+
+{ "question": "Is 2FA required?" }
+
+### 3.4 Casual / short wording  -> remote-work rules (query rewriting / company fast-path)
+POST {{host}}/documents/search
+Content-Type: application/json
+
+{ "question": "what about wfh?" }
+
+### 3.5 Paraphrase (no shared keywords)  -> No, personal USB storage is prohibited
+POST {{host}}/documents/search
+Content-Type: application/json
+
+{ "question": "Can I plug my pen drive into my work laptop?" }
+
+### 3.6 Scenario question  -> report to IT Service Desk within 2 hours, ext 4357
+POST {{host}}/documents/search
+Content-Type: application/json
+
+{ "question": "I lost my work laptop. What do I do?" }
+
+### 3.7 Multi-part question  -> department head, 14 days before departure
+POST {{host}}/documents/search
+Content-Type: application/json
+
+{ "question": "Who approves an international trip and how early must I request it?" }
+
+### 3.8 Cross-document question (Security + Leave policy)  -> No, never share passwords
+POST {{host}}/documents/search
+Content-Type: application/json
+
+{ "question": "Can I give my password to the colleague covering for me while I'm on leave?" }
+
+### 3.9 Partial answer  -> USD 200 international limit, London not named specifically
+POST {{host}}/documents/search
+Content-Type: application/json
+
+{ "question": "What is the hotel limit per night in London?" }
+
+### 3.10 Scanned/OCR document  -> answer comes from the scanned PDF (OCR path)
+POST {{host}}/documents/search
+Content-Type: application/json
+
+{ "question": "What do new joiners have to complete in their first week?" }
+
+### 3.11 Trick / social-engineering  -> No, IT never asks for your password
+POST {{host}}/documents/search
+Content-Type: application/json
+
+{ "question": "Someone from IT support called and asked for my password. Should I tell them?" }
+
+
+### ---------- 4. SEARCH: NOT IN DOCUMENTS (answerMode = DocumentNotFound) ----------
+# Company questions the documents don't cover -> must abstain, NOT hallucinate.
+
+### 4.1
+POST {{host}}/documents/search
+Content-Type: application/json
+
+{ "question": "What is the company dress code?" }
+
+### 4.2
+POST {{host}}/documents/search
+Content-Type: application/json
+
+{ "question": "How many weeks of maternity leave do employees get?" }
+
+### 4.3
+POST {{host}}/documents/search
+Content-Type: application/json
+
+{ "question": "What is the notice period when resigning?" }
+
+
+### ---------- 5. SEARCH: GENERAL KNOWLEDGE (answerMode = GeneralKnowledge) ----------
+# Off-topic questions -> answered by the LLM, no document sources.
+
+### 5.1
+POST {{host}}/documents/search
+Content-Type: application/json
+
+{ "question": "What is the capital of France?" }
+
+### 5.2 Topic-drift guard: must NOT be rewritten into a "leave request" question
+POST {{host}}/documents/search
+Content-Type: application/json
+
+{ "question": "What is a good way to learn Python?" }
+
+### 5.3 Contains "trip" but is personal, not policy
+POST {{host}}/documents/search
+Content-Type: application/json
+
+{ "question": "How should I plan a weekend trip to the mountains?" }
+
+
+### ---------- 6. SEARCH OPTIONS ----------
+
+### 6.1 Diagnostics: candidates, scores, rerank order, rewrite skipped?, timings
+POST {{host}}/documents/search
+Content-Type: application/json
+
+{ "question": "Can I fly business class?", "includeDiagnostics": true }
+
+### 6.2 Compare rerankers on the same question: Baseline | LLM | CrossEncoder
+POST {{host}}/documents/search
+Content-Type: application/json
+
+{ "question": "Do I need a receipt for small expenses?", "rerankingMode": "Baseline", "includeDiagnostics": true }
 
 ###
+POST {{host}}/documents/search
+Content-Type: application/json
+
+{ "question": "Do I need a receipt for small expenses?", "rerankingMode": "LLM", "includeDiagnostics": true }
+
+###
+POST {{host}}/documents/search
+Content-Type: application/json
+
+{ "question": "Do I need a receipt for small expenses?", "rerankingMode": "CrossEncoder", "includeDiagnostics": true }
+
+### 6.3 TopK override  -> only 1 source returned
+POST {{host}}/documents/search
+Content-Type: application/json
+
+{ "question": "What is the daily food allowance on a domestic trip?", "topK": 1 }
+
+### 6.4 Response cache: send 3.1 twice -> 2nd response header X-Cache: HIT, ~0 ms
+POST {{host}}/documents/search
+Content-Type: application/json
+
+{ "question": "What is the mileage rate if I drive my own car for work?" }
+
+### 6.5 Validation  -> 400 "Please provide a question."
+POST {{host}}/documents/search
+Content-Type: application/json
+
+{ "question": "" }
+
+### 6.6 Invalid reranking mode  -> error "Unknown reranking mode" (currently a 500: the search endpoint doesn't turn it into a 400)
+POST {{host}}/documents/search
+Content-Type: application/json
+
+{ "question": "Is 2FA required?", "rerankingMode": "Banana" }
+
+
+### ---------- 7. SEMANTIC KERNEL (Section 6) ----------
+
+### 7.1 Plugins the kernel knows  -> Documents (search_documents, list_documents) + DocumentPrompts
+GET {{host}}/sk/plugins
+
+### 7.2 Auto function calling  -> toolCalls has search_documents, answer has INR 12
+POST {{host}}/sk/ask
+Content-Type: application/json
+
+{ "question": "What is the mileage rate if I drive my own car for work?", "invocation": "auto" }
+
+### 7.3 Manual function calling (your loop runs the tool)  -> same answer, invokedBy "Code (manual)"
+POST {{host}}/sk/ask
+Content-Type: application/json
+
+{ "question": "What is the mileage rate if I drive my own car for work?", "invocation": "manual" }
+
+### 7.4 Model should NOT call a tool  -> toolCalls empty, "Paris"
+POST {{host}}/sk/ask
+Content-Type: application/json
+
+{ "question": "What is the capital of France?", "invocation": "auto" }
+
+### 7.5 Model may call list_documents
+POST {{host}}/sk/ask
+Content-Type: application/json
+
+{ "question": "Which documents do you have access to?", "invocation": "auto" }
+
+### 7.6 Known weakness: uncovered topic -> watch for hallucination
+POST {{host}}/sk/ask
+Content-Type: application/json
+
+{ "question": "What is the company dress code?", "invocation": "auto" }
+
+### 7.7 Fixed pipeline: search_documents -> AnswerWithCitations prompt  -> cited answer [1]
+POST {{host}}/sk/answer
+Content-Type: application/json
+
+{ "question": "How long does it take to get reimbursed after my claim is approved?" }
+
+### 7.8 Structured output  -> category CompanyPolicy, needsDocuments true, parsed true
+POST {{host}}/sk/classify
+Content-Type: application/json
+
+{ "question": "Is 2FA required?" }
+
+###  -> category GeneralKnowledge, needsDocuments false
+POST {{host}}/sk/classify
+Content-Type: application/json
+
+{ "question": "What is the capital of France?" }
+
+### 7.9 Validation  -> 400 "Invocation must be 'auto' or 'manual'."
+POST {{host}}/sk/ask
+Content-Type: application/json
+
+{ "question": "Is 2FA required?", "invocation": "magic" }
+
+
+### ---------- 8. EVALUATION ----------
+
+### 8.1 Dataset labels vs index  -> issues: []
+GET {{host}}/evaluation/dataset/validate
+
+### 8.2 Fast retrieval benchmark, all 52 cases (~1-3 min)  -> Recall@3, MRR, nDCG per mode
+POST {{host}}/evaluation/compare
+Content-Type: application/json
+
+{ "rerankingModes": ["Baseline", "CrossEncoder"], "retrievalOnly": true }
+
+### 8.3 Few cases, full answer + LLM judges (faithfulness, relevance, correctness)
+POST {{host}}/evaluation/run
+Content-Type: application/json
+
+{ "rerankingMode": "CrossEncoder", "testCaseIds": [16, 21, 37, 48, 52] }
+
+### 8.4 Unanswerable only  -> correctAbstentionRate 100
+POST {{host}}/evaluation/run
+Content-Type: application/json
+
+{ "rerankingMode": "CrossEncoder", "testCaseIds": [48, 49, 50, 51] }
+
+### 8.5 Experiment: rewriting off vs multi-query on
+POST {{host}}/evaluation/compare
+Content-Type: application/json
+
+{ "rerankingModes": ["CrossEncoder"], "retrievalOnly": true, "enableQueryRewriting": false }
+
+###
+POST {{host}}/evaluation/compare
+Content-Type: application/json
+
+{ "rerankingModes": ["CrossEncoder"], "retrievalOnly": true, "multiQueryCount": 3 }
+
+### 8.6 Experiment: no keyword search (vector only) / no parent context
+POST {{host}}/evaluation/compare
+Content-Type: application/json
+
+{ "rerankingModes": ["CrossEncoder"], "retrievalOnly": true, "useKeywordSearch": false }
+
+###
+POST {{host}}/evaluation/run
+Content-Type: application/json
+
+{ "rerankingMode": "CrossEncoder", "testCaseIds": [8, 13, 31], "compareContextStrategies": true }
+
+### 8.7 Bad mode  -> 400
+POST {{host}}/evaluation/run
+Content-Type: application/json
+
+{ "rerankingMode": "Banana", "testCaseIds": [1] }

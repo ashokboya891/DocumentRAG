@@ -1,5 +1,7 @@
-
+﻿
 using System.Diagnostics;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using DocumentRAG.Models;
 using DocumentRAG.Services;
 using DocumentRAG.Services.Interfaces;
@@ -298,19 +300,50 @@ namespace DocumentRAG.Controllers
             if (string.IsNullOrWhiteSpace(request.Question))
                 return BadRequest("Please provide a question.");
 
-            if (_responseCache.TryGet(request, out var cached))
+            var requestTimer = Stopwatch.StartNew();
+
+            if (_responseCache.TryGet(request, out var cached) && cached is JsonObject stored)
             {
+                // The stored copy still carries the FIRST run's timings (e.g. Total 2000 ms).
+                // Mark the hit and report how long it really took, so a cached answer
+                // doesn't look slow.
+                var hit = (JsonObject)stored.DeepClone();
+                hit["cached"] = true;
+                hit["servedInMs"] = Math.Round(requestTimer.Elapsed.TotalMilliseconds, 2);
+
+                _logger.LogInformation("Search cache HIT in {Ms:F1} ms: {Question}", requestTimer.Elapsed.TotalMilliseconds, request.Question);
+
                 Response.Headers["X-Cache"] = "HIT";
-                return Ok(cached);
+                return Ok(hit);
             }
 
-            var result = await SearchCoreAsync(request, cancellationToken);
+            IActionResult result;
 
-            if (result is OkObjectResult { Value: not null } ok)
-                _responseCache.Set(request, ok.Value);
+            try
+            {
+                result = await SearchCoreAsync(request, cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                // The client disconnected or gave up waiting (usually a slow LLM call).
+                // Nobody is listening for a response, so stop quietly instead of
+                // surfacing an unhandled exception. 499 = "client closed request".
+                _logger.LogWarning("Search cancelled by the client after it stopped waiting: {Question}", request.Question);
+                return StatusCode(499);
+            }
 
             Response.Headers["X-Cache"] = "MISS";
-            return result;
+
+            if (result is not OkObjectResult { Value: not null } ok)
+                return result;
+
+            // Stored as JSON (same camelCase shape the API returns) so a hit can be annotated.
+            var response = JsonSerializer.SerializeToNode(ok.Value, JsonSerializerOptions.Web)!.AsObject();
+            response["cached"] = false;
+            response["servedInMs"] = Math.Round(requestTimer.Elapsed.TotalMilliseconds, 2);
+
+            _responseCache.Set(request, response);
+            return Ok(response);
         }
 
         private async Task<IActionResult> SearchCoreAsync(

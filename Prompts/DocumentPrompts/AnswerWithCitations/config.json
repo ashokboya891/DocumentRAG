@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "description": "Answers a question strictly from numbered sources, citing them as [n]. Replies 'I could not find this information in the uploaded documents.' when the sources do not answer it.",
+  "execution_settings": {
+    "default": {
+      "max_tokens": 600,
+      "temperature": 0.1
+    }
+  },
+  "input_variables": [
+    {
+      "name": "question",
+      "description": "The user's question.",
+      "is_required": true
+    },
+    {
+      "name": "context",
+      "description": "Numbered sources in the form '[1] (file name)' followed by the passage text.",
+      "is_required": true
+    }
+  ]
+}

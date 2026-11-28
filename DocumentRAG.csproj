@@ -8,6 +8,7 @@
 
   <ItemGroup>
     <PackageReference Include="Anthropic" Version="13.14.0" />
+    <PackageReference Include="Microsoft.SemanticKernel" Version="1.82.0" />
     <PackageReference Include="PdfPig" Version="0.1.16" />
     <PackageReference Include="PDFtoImage" Version="5.4.0" />
     <PackageReference Include="Swashbuckle.AspNetCore" Version="10.3.1" />
@@ -21,6 +22,11 @@
 </ItemGroup>
 <ItemGroup>
   <InternalsVisibleTo Include="DocumentRAG.Tests" />
+</ItemGroup>
+<ItemGroup>
+  <!-- Semantic Kernel prompt functions (skprompt.txt + config.json) ship with the app. -->
+  <None Update="Prompts/**/*.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  <Content Update="Prompts/**/*.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
 </ItemGroup>
 <ItemGroup>
   <Content Update="Evaluation/rag-test-dataset.json">

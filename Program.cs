@@ -4,6 +4,8 @@ using Anthropic;
 using DocumentRAG.Models.Options;
 using DocumentRAG.Services;
 using DocumentRAG.Services.Interfaces;
+using DocumentRAG.Services.SemanticKernel;
+using Microsoft.SemanticKernel;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Options;
@@ -104,6 +106,54 @@ try
     builder.Services.AddScoped<IRerankingService, RerankingService>();
     builder.Services.AddScoped<RerankerRouter>();
     builder.Services.AddScoped<RetrievalPipeline>();
+
+    // ---------------- Semantic Kernel (Section 6) ----------------
+    // The kernel = AI services (chat model) + plugins (functions) + filters, all from DI.
+    builder.Services.Configure<SemanticKernelOptions>(builder.Configuration.GetSection(SemanticKernelOptions.SectionName));
+
+    var skOptions = builder.Configuration.GetSection(SemanticKernelOptions.SectionName).Get<SemanticKernelOptions>() ?? new SemanticKernelOptions();
+
+    // Ollama speaks the OpenAI API at /v1, so SK's stable OpenAI connector drives the
+    // local model, including tool calling.
+    // An explicit OpenAIClient so the network timeout follows Llm:Ollama:TimeoutSeconds
+    // (the connector's default is 100 s, too short for a local model on CPU).
+    builder.Services.AddOpenAIChatCompletion(
+        modelId: string.IsNullOrWhiteSpace(skOptions.ModelId) ? llmOptions.Ollama.ChatModel : skOptions.ModelId,
+        openAIClient: new OpenAI.OpenAIClient(
+            new System.ClientModel.ApiKeyCredential(skOptions.ApiKey),
+            new OpenAI.OpenAIClientOptions
+            {
+                Endpoint = new Uri(skOptions.Endpoint),
+                NetworkTimeout = TimeSpan.FromSeconds(llmOptions.Ollama.TimeoutSeconds)
+            }));
+
+    // Per-request state shared by the plugin, the filter and the service.
+    builder.Services.AddScoped<AgentTrace>();
+    builder.Services.AddScoped<DocumentSearchPlugin>();
+
+    // Native-function plugin: created per request so it can use scoped services
+    // (RetrievalPipeline, AgentTrace).
+    builder.Services.AddScoped<KernelPlugin>(sp =>
+        KernelPluginFactory.CreateFromObject(sp.GetRequiredService<DocumentSearchPlugin>(), DocumentSearchPlugin.PluginName));
+
+    // Prompt-function plugin: Prompts/DocumentPrompts/<Function>/{skprompt.txt, config.json}.
+    builder.Services.AddSingleton<KernelPlugin>(sp =>
+    {
+        var directory = Path.Combine(
+            sp.GetRequiredService<IWebHostEnvironment>().ContentRootPath,
+            skOptions.PromptsDirectory,
+            SemanticKernelRagService.PromptPluginName);
+
+        // A bare Kernel is only used to parse the files. Do NOT pass `sp` here: a kernel
+        // built from DI resolves every KernelPlugin, including this one -> deadlock.
+        return new Kernel().CreatePluginFromPromptDirectory(directory, SemanticKernelRagService.PromptPluginName);
+    });
+
+    // Filters are picked up by the kernel from DI.
+    builder.Services.AddScoped<IAutoFunctionInvocationFilter, ToolCallTraceFilter>();
+
+    builder.Services.AddKernel();
+    builder.Services.AddScoped<SemanticKernelRagService>();
 
     // ---------------- Latency ----------------
     builder.Services.AddMemoryCache();

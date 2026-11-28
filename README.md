@@ -21,6 +21,13 @@ all-minilm:latest    1b226e2802db    45 MB     34 hours ago
 ------------------
 Microsoft Windows [Version 10.0.26300.10075]
 (c) Microsoft Corporation. All rights reserved.
+cpu-->GPU
+ Get-Process ollama* | Stop-Process -Force; Start-Process "$env:LOCALAPPDATA\Programs\Ollama\ollama app.exe"
+
+ollama run llama3.2:3b
+ollama ps
+venv\Scripts\activate.bat
+
 
 C:\Agentic AI\agents\CrossEncoderService>python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 C:\Users\91891\AppData\Local\Programs\Python\Python312\python.exe: No module named uvicorn
@@ -1382,4 +1389,172 @@ Each Ollama call logs its load, prompt-reading and answer-writing time. On a 4 G
 - Workplace words (company, employee, policy...) classify a question without an LLM call.
 
 For trustworthy evaluation metrics, set `Llm:JudgeProvider = Claude`.
+
+## 43. Semantic Kernel (Section 6)
+
+Semantic Kernel (SK) is Microsoft's .NET SDK for orchestrating LLMs. DocumentRAG uses it **on top of the existing pipeline**: same Qdrant collection, hybrid search, RRF, Cross-Encoder and parent context. SK adds plugins, prompt functions and function calling.
+
+### 6.1 Fundamentals: what the kernel is
+
+The **kernel** is a container of three things:
+
+| Part | In DocumentRAG |
+|---|---|
+| **AI services** | `IChatCompletionService`: llama3.2:3b in Ollama, through SK's OpenAI connector (Ollama serves the OpenAI API at `/v1`) |
+| **Plugins** (functions the kernel can run) | `Documents` (native C#) and `DocumentPrompts` (prompt templates) |
+| **Filters** (middleware around function calls) | `ToolCallTraceFilter`: traces calls and limits tool rounds |
+
+```mermaid
+flowchart LR
+    Q[Question] --> C[SemanticKernelController /sk]
+    C --> S[SemanticKernelRagService]
+    S --> K((Kernel))
+    K --> AI[IChatCompletionService<br/>Ollama /v1, llama3.2:3b]
+    K --> P1[Documents plugin<br/>search_documents, list_documents]
+    K --> P2[DocumentPrompts plugin<br/>AnswerWithCitations, ClassifyQuestion]
+    K --> F[ToolCallTraceFilter]
+    P1 --> R[RetrievalPipeline<br/>vector + BM25 -> RRF -> Cross-Encoder -> parent context]
+    R --> QD[(Qdrant)]
+```
+
+Configuration (`appsettings.json`, section `SemanticKernel`):
+
+| Setting | Default | |
+|---|---|---|
+| `Endpoint` | `http://localhost:11434/v1` | Any OpenAI-compatible server |
+| `ModelId` | empty = `Llm:Ollama:ChatModel` | Must support tool calling (llama3.2, qwen2.5, llama3.1...) |
+| `MaxToolRounds` | 4 | Model-to-tool round trips before the loop is stopped |
+| `PromptsDirectory` | `Prompts` | Where prompt-function plugins live |
+
+### 6.2 Plugins and native functions
+
+[DocumentSearchPlugin.cs](Services/SemanticKernel/DocumentSearchPlugin.cs) is a class whose methods carry `[KernelFunction]` and `[Description]`:
+
+- `search_documents(query)` runs `RetrievalPipeline.RunAsync` and returns numbered passages (`[1] (file) text`). Numbers stay stable across several searches in one request (`AgentTrace`), so the model's citations map back to sources.
+- `list_documents()` lists the uploaded files.
+
+**The descriptions are prompt text.** The model reads them to decide whether to call a function and what to pass, so write them for the model, not for developers. `CancellationToken` parameters are injected by SK and are not shown to the model.
+
+Inside the tool, the pipeline's own LLM rewrite is switched off: the model already chose the query. Weak matches (below `AnswerableVectorScore`) are returned with a "low-confidence" note instead of being hidden, so the model decides whether they answer the question.
+
+### 6.3 Prompt functions
+
+A prompt function is a template plus settings, stored as files:
+
+```
+Prompts/DocumentPrompts/
+  AnswerWithCitations/  skprompt.txt  config.json    -> {{$question}}, {{$context}}
+  ClassifyQuestion/     skprompt.txt  config.json    -> {{$question}}, JSON output
+```
+
+- **`skprompt.txt`:** uses `{{$variable}}` placeholders and `<message role="system|user">` blocks for chat roles.
+- **`config.json`:** holds the description, default execution settings (`max_tokens`, `temperature`) and input variables.
+- **Overriding settings:** `ClassifyQuestion` is called with `ResponseFormat = "json_object"` in `KernelArguments`, which overrides the defaults for that call. The result is **structured output** parsed into `QuestionClassification`.
+
+### 6.4 Function calling
+
+| Endpoint | Who decides what to search | Who runs the function |
+|---|---|---|
+| `POST /sk/answer` | Your code (always one search) | Your code: `kernel.InvokeAsync("Documents", "search_documents")`, then the `AnswerWithCitations` prompt function |
+| `POST /sk/ask` `{"invocation":"auto"}` | **The model** | **SK**: `FunctionChoiceBehavior.Auto()` runs every requested call and loops until the model answers |
+| `POST /sk/ask` `{"invocation":"manual"}` | **The model** | **Your loop**: `Auto(autoInvoke: false)`. The code reads `FunctionCallContent`, runs each call, and adds `FunctionResultContent` to the history |
+
+- **Manual invocation** is the hook for approving calls, validating arguments, limits and logging; it is the bridge to agents.
+- **Auto invocation** is less code; filters (`IAutoFunctionInvocationFilter`) give you the same hooks.
+- **Tool scope:** only the `Documents` functions are offered as tools. The prompt functions are building blocks for your code.
+
+Other endpoints: `GET /sk/plugins` (everything the kernel knows: functions, descriptions, parameters) and `POST /sk/classify`.
+
+Observed with llama3.2:3b (2026-11-28; Ollama running on CPU only, so 50-150 s per question):
+
+| Question | Model's tool call | Answer |
+|---|---|---|
+| "What is the mileage rate if I drive my own car?" (auto and manual) | `search_documents("mileage reimbursement rate for personal car")` | INR 12 per kilometre ✅ |
+| "Is 2FA required?" | `search_documents("2FA requirement")` | Mandatory for email, VPN, cloud apps ✅ |
+| "What is the capital of France?" | `search_documents("capital of France")` (unnecessary) | Paris, marked as general knowledge ✅ |
+| "What is the company dress code?" | `search_documents("company dress code")` | ❌ Says "not stated", then infers a dress code from an unrelated security rule |
+
+What the small model shows:
+- **Good query writing:** the model writes better search queries than the user's own wording.
+- **Weak citations:** it often drops the `[n]` citations.
+- **Over-inference:** it reads too much into low-confidence passages.
+
+That last point is the core trade-off of agentic RAG. The fixed `/documents/search` pipeline gates weak matches in code ("not found"). The agent hands that judgement to the model, which is only as reliable as the model. Stage 7 adds a verification step, or uses a stronger model such as Claude, to close that gap.
+
+### 6.5 .NET integration
+
+Registration in [Program.cs](Program.cs):
+
+```csharp
+builder.Services.AddOpenAIChatCompletion(modelId, openAIClient: new OpenAIClient(key, new() { Endpoint = ..., NetworkTimeout = ... }));
+builder.Services.AddScoped<AgentTrace>();                       // per-request state
+builder.Services.AddScoped<KernelPlugin>(sp => KernelPluginFactory.CreateFromObject(
+    sp.GetRequiredService<DocumentSearchPlugin>(), "Documents")); // scoped: uses RetrievalPipeline
+builder.Services.AddSingleton<KernelPlugin>(sp => new Kernel().CreatePluginFromPromptDirectory(dir, "DocumentPrompts"));
+builder.Services.AddScoped<IAutoFunctionInvocationFilter, ToolCallTraceFilter>();
+builder.Services.AddKernel();                                    // Kernel = services + all KernelPlugins + filters
+```
+
+Lessons learned while wiring it:
+- **Plugin lifetime:** a plugin that uses scoped services must be registered as scoped. `AddKernel()` builds a transient kernel inside the request scope.
+- **Deadlock:** don't create a `Kernel` from the service provider inside a `KernelPlugin` factory. The kernel resolves all `KernelPlugin`s, including the one being built, and the app deadlocks.
+- **Timeout:** the OpenAI connector's default HTTP timeout is 100 s. Pass an `OpenAIClient` with `NetworkTimeout` for slow local models.
+
+Tests:
+- **Unit tests** in [SemanticKernelTests.cs](tests/DocumentRAG.Tests/Unit/SemanticKernelTests.cs), no LLM needed:
+  - plugin metadata (what the model sees)
+  - prompt files load with their variables
+  - the template renders
+  - the manual function-calling loop, using a scripted fake `IChatCompletionService`
+- **Live tests** (`Category=Evaluation`):
+  - function calling must call `search_documents` and answer "12" for the mileage question
+  - classification must return parseable JSON with the right category
+
+### 6.6 Semantic Kernel vs LangGraph
+
+LangGraph (Python/JS, from LangChain) models an application as a **graph**:
+- **State:** a typed dictionary passed through the graph.
+- **Nodes:** functions that read and update the state.
+- **Edges:** fixed transitions.
+- **Conditional edges:** a routing function picks the next node from the state.
+- **Cycles:** allowed, which is how agents loop.
+- **Checkpoints:** persist the state, giving memory, pause/resume and human-in-the-loop.
+
+DocumentRAG's `/documents/search` flow as a LangGraph graph:
+
+```mermaid
+flowchart LR
+    S([start]) --> RET[retrieve]
+    RET -->|top score < 0.45| CLS[classify]
+    RET -->|answerable| RR[rerank]
+    CLS -->|general| GEN[general answer]
+    CLS -->|company| RR
+    RR --> CTX[build context] --> ANS[answer]
+    ANS -->|not grounded| RET
+    ANS --> E([end])
+    GEN --> E
+```
+
+| | Semantic Kernel | LangGraph |
+|---|---|---|
+| Language | C#, Python, Java | Python, JS/TS |
+| Core abstraction | Kernel + plugins (functions) | State graph (nodes, edges) |
+| Control flow | Your code, or the model through function calling; Agent / Process frameworks for multi-step | Explicit graph with conditional edges and cycles |
+| State | `ChatHistory`, `KernelArguments`, your own classes | One typed state object, checkpointed |
+| Routing | `if`/`switch` in code, or the model choosing tools | Conditional edges (routing functions) |
+| Human-in-the-loop | Filters / manual invocation | Interrupts on checkpoints |
+| Best fit | .NET apps, enterprise integration, DI-first | Complex, explicit multi-step agent workflows |
+
+The same ideas appear in both. Your controller's `if` logic is a hand-written graph. Function calling is a two-node loop: the model node, then the tool node, back to the model. SK's manual invocation loop is exactly that cycle written in C#.
+
+### Interview questions
+
+1. **What is a Semantic Kernel plugin?** A named group of functions, either native C# methods (`[KernelFunction]`) or prompt templates. The kernel exposes them to your code and, with function calling, to the model.
+2. **Native vs prompt function?** Native functions run code (search, databases, APIs). Prompt functions run an LLM with a template and settings. Both are invoked the same way through `kernel.InvokeAsync`.
+3. **How does function calling work?** The tool schemas (names, descriptions, JSON-schema parameters) go to the model. The model replies with a function-call request instead of text. The app runs the function, appends the result to the chat history, and calls the model again, until it answers in text.
+4. **Auto vs manual invocation?** Auto: SK runs the calls and loops for you. Manual: the model's requests come back to your code, which decides whether and how to run them. Use manual for approval, validation or custom control flow.
+5. **Why do descriptions matter?** They are the only thing the model knows about a tool. Vague descriptions lead to wrong or missing calls.
+6. **What are filters?** Middleware around function invocation, prompt rendering or auto-invocation. Used for logging, authorization, caching, limits and PII redaction.
+7. **How do you test SK code without an LLM?** Test plugin metadata and prompt rendering directly, and replace `IChatCompletionService` with a scripted fake to test orchestration loops deterministically.
+8. **SK vs LangGraph?** SK is function- and plugin-centric and .NET-first; LangGraph is an explicit state graph with conditional edges, cycles and checkpoints. Both express the same agent loop.
 
