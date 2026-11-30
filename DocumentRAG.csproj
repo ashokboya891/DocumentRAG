@@ -4,6 +4,8 @@
     <TargetFramework>net9.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <!-- Python LangChain/LangGraph service (with its venv) is not part of the .NET build. -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);langgraph-service/**</DefaultItemExcludes>
   </PropertyGroup>
 
   <ItemGroup>

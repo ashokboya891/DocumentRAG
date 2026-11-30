@@ -17,8 +17,8 @@ A study guide for Section 6, written against **this application's code**. Every 
 | 6.5 | Function calling (auto and manual) | ✅ Done | [SemanticKernelRagService.cs](../Services/SemanticKernel/SemanticKernelRagService.cs), [ToolCallTraceFilter.cs](../Services/SemanticKernel/ToolCallTraceFilter.cs) |
 | 6.6 | Practical: **CricketPlugin** | ⚠️ **Not built.** We built `DocumentSearchPlugin` instead, which uses the same pattern on real data. Section 6.6 shows the CricketPlugin version. | — |
 | 6.7 | .NET dependency injection | ✅ Done | [Program.cs](../Program.cs) lines ~110–156 |
-| 6.8 | LangChain concepts | 📘 Concepts only (Python framework; mapped to our code below) | — |
-| 6.9 | LangGraph concepts | 📘 Concepts only (comparison and our flow drawn as a graph) | — |
+| 6.8 | LangChain concepts | ✅ Done (Python service, branch `feature/langchain-langgraph`) | [langgraph-service/app/chain.py](../langgraph-service/app/chain.py), [retriever.py](../langgraph-service/app/retriever.py) |
+| 6.9 | LangGraph concepts | ✅ Done (agentic RAG graph with grade + rewrite loop) | [langgraph-service/app/graph.py](../langgraph-service/app/graph.py) |
 
 ---
 
@@ -543,7 +543,7 @@ The first version built the prompt plugin with `new Kernel(sp)`. That kernel tri
 
 ## 9. Lesson 6.8 — LangChain concepts
 
-> 📘 **Concept lesson.** LangChain is a **Python/JS** framework; it isn't used in this .NET app. Every LangChain idea has an equivalent we already built.
+> LangChain is a **Python/JS** framework, so it runs as a separate Python service: [langgraph-service/](../langgraph-service/) (port 8001). It reads the **same Qdrant collection** the .NET app fills and uses the **same Ollama models**. The table below maps each LangChain idea to its .NET equivalent; section 9.1 shows the real code.
 
 ```mermaid
 %%{init: {'theme':'dark', 'themeVariables': {'lineColor':'#ffffff', 'signalColor':'#ffffff', 'signalTextColor':'#ffffff', 'transitionColor':'#ffffff', 'edgeLabelBackground':'#2b2b2b', 'primaryTextColor':'#ffffff', 'clusterBkg':'#1f2a3a', 'clusterBorder':'#8ab4f8'}}}%%
@@ -577,6 +577,55 @@ flowchart LR
 | Memory | Chat history | `ChatHistory` (per request; no long-term memory yet, see Stage 7) |
 
 **SK vs LangChain in one line:** LangChain = a big **component library** (Python-first, many integrations); SK = a lean **orchestration SDK** (.NET-first, enterprise DI, filters). Same concepts, different ecosystem.
+
+
+### 9.1 Implementation: the LangChain service
+
+```mermaid
+%%{init: {'theme':'dark', 'themeVariables': {'lineColor':'#ffffff', 'signalColor':'#ffffff', 'signalTextColor':'#ffffff', 'transitionColor':'#ffffff', 'edgeLabelBackground':'#2b2b2b', 'primaryTextColor':'#ffffff', 'clusterBkg':'#1f2a3a', 'clusterBorder':'#8ab4f8'}}}%%
+flowchart LR
+    NET[DocumentRAG .NET :5017] -->|"upload: chunks + vectors"| Q[(Qdrant 'documents')]
+    PY[langgraph-service :8001] -->|"QdrantPolicyRetriever"| Q
+    PY -->|"ChatOllama / OllamaEmbeddings"| O[(Ollama llama3.2:3b + all-minilm)]
+    PY -->|"rerank"| CE[Cross-Encoder :8000]
+    linkStyle default stroke:#ffffff,stroke-width:2px
+```
+
+**The retriever** ([retriever.py](../langgraph-service/app/retriever.py)) is a custom `BaseRetriever`. `langchain_qdrant.QdrantVectorStore` expects `{page_content, metadata}` payloads, but the .NET app stores a flat payload (`text`, `fileName`, `parentText`…). Subclassing `BaseRetriever` is LangChain's extension point for your own search, and the result is a `Runnable` that works in chains and graphs:
+
+```python
+class QdrantPolicyRetriever(BaseRetriever):
+    def _get_relevant_documents(self, query, *, run_manager):
+        vector = self.embeddings.embed_query(query)                       # all-minilm via Ollama
+        points = self.client.query_points(self.collection, query=vector, limit=self.candidate_k).points
+        documents = [Document(page_content=p.payload["text"],
+                              metadata={"file_name": p.payload["fileName"], "parent_text": p.payload["parentText"]})
+                     for p in points]
+        return self._rerank(query, documents)[: self.top_k]               # existing Cross-Encoder service
+```
+
+**The chain** ([chain.py](../langgraph-service/app/chain.py)) is composed with LCEL:
+
+```python
+answer_chain = ANSWER_PROMPT | llm | StrOutputParser()
+
+rag_chain = (
+    RunnableParallel(documents=retriever, question=RunnablePassthrough())   # fan out
+    .assign(context=RunnableLambda(lambda x: format_documents(x["documents"])))
+    .assign(answer=answer_chain)                                            # add the answer
+)
+result = rag_chain.invoke("What is the mileage rate?")   # dict: documents, question, context, answer
+```
+
+| LCEL piece | Meaning |
+|---|---|
+| `a \| b` | Pipe: the output of `a` is the input of `b` |
+| `RunnableParallel(x=..., y=...)` | Run several runnables on the same input, return a dict |
+| `RunnablePassthrough()` | Pass the input through unchanged |
+| `.assign(key=...)` | Add a key to the dict flowing through |
+| `.invoke / .batch / .stream` | Every runnable gets all three for free |
+
+**Endpoints:** `POST /lc/retrieve` (retriever only) and `POST /lc/ask` (the full chain). Requests 9.2–9.4 in [DocumentRAG.http](../DocumentRAG.http).
 
 ---
 
@@ -627,6 +676,101 @@ In LangGraph this would be explicit nodes plus `add_conditional_edges`. In our a
 | .NET equivalent | — | SK **Process Framework** / Agent Framework |
 
 **Observed in this app:** for *"What is the company dress code?"*, the auto-invoked agent sometimes **made up** an answer from unrelated passages. The fixed pipeline correctly said "not found". That's the core trade-off: **model-controlled flow = flexible but less predictable; graph/code-controlled flow = predictable.** LangGraph-style designs add an explicit *grade* step to fix exactly this (Stage 7: Agentic RAG).
+
+
+### 10.1 Implementation: agentic RAG with LangGraph
+
+[graph.py](../langgraph-service/app/graph.py) builds this graph. `GET /lg/graph` returns the compiled graph as Mermaid.
+
+```mermaid
+%%{init: {'theme':'dark', 'themeVariables': {'lineColor':'#ffffff', 'signalColor':'#ffffff', 'signalTextColor':'#ffffff', 'transitionColor':'#ffffff', 'edgeLabelBackground':'#2b2b2b', 'primaryTextColor':'#ffffff', 'clusterBkg':'#1f2a3a', 'clusterBorder':'#8ab4f8'}}}%%
+flowchart TD
+    S([START]) --> route
+    route -->|documents| retrieve
+    route -->|general| general_answer
+    retrieve --> grade
+    grade -->|"≥1 relevant"| generate
+    grade -->|"none relevant, rewrites < 2"| rewrite
+    grade -->|"none relevant, out of retries"| not_found
+    rewrite -->|"new query (the cycle)"| retrieve
+    generate --> check_grounded
+    check_grounded -->|grounded| E([END])
+    check_grounded -->|hallucinated| not_found
+    not_found --> E
+    general_answer --> E
+    linkStyle default stroke:#ffffff,stroke-width:2px
+    linkStyle 5,7 stroke:#ffb86c,stroke-width:3px
+```
+
+The orange lines are the retry **cycle**: rewrite the query and search again.
+
+**State with reducers:** each node returns only the keys it changes. `Annotated[list, operator.add]` means updates are **appended**, not replaced, so `steps` builds up the path taken:
+
+```python
+class RagState(TypedDict, total=False):
+    question: str
+    search_query: str
+    search_queries: Annotated[list[str], operator.add]   # every query tried
+    documents: list[Document]
+    relevant: list[Document]
+    rewrites: int
+    answer: str
+    steps: Annotated[list[str], operator.add]            # "route -> retrieve -> grade -> ..."
+```
+
+**Nodes and conditional edges:**
+
+```python
+def after_grade(state) -> str:                 # a conditional edge = a function returning the next node
+    if state["relevant"]:                      return "generate"
+    if state["rewrites"] < max_rewrites:       return "rewrite"     # loop back
+    return "not_found"
+
+graph = StateGraph(RagState)
+graph.add_node("retrieve", retrieve)
+graph.add_node("grade", grade)
+# ... the other nodes
+graph.add_edge(START, "route")
+graph.add_conditional_edges("grade", after_grade, ["generate", "rewrite", "not_found"])
+graph.add_edge("rewrite", "retrieve")         # the CYCLE
+app = graph.compile()
+```
+
+**Structured output** for the router, grader and grounding check uses Ollama's JSON-schema mode:
+
+```python
+class Grade(BaseModel):
+    evidence: str   # written FIRST: forces the model to read the passage
+    relevant: bool
+
+grader = GRADE_PROMPT | llm.with_structured_output(Grade, method="json_schema")
+grades = grader.batch([...])   # one input per passage
+```
+
+### 10.2 Results on the live index (llama3.2:3b)
+
+| Question | `/lc/ask` (chain) | `/lg/ask` (graph) | Graph path |
+|---|---|---|---|
+| Mileage rate, own car | ✅ INR 12 | ✅ INR 12 | route → retrieve → grade → generate → check_grounded |
+| Is 2FA required? | not run | ✅ MFA mandatory | …grade → **rewrite** ("multi-factor authentication mandatory") → retrieve → grade → generate… |
+| Pen drive in work laptop | not run | ✅ prohibited | route → retrieve → grade → generate → check_grounded |
+| What about wfh? | not run | ✅ remote-work rules | route → retrieve → grade → generate → check_grounded |
+| Company dress code | Said "no mention of a dress code" | ✅ Not found | grade → rewrite → retrieve → grade → rewrite → retrieve → grade → **not_found** |
+| Maternity leave weeks | not run | ✅ Not found | 2 rewrites → not_found |
+| Capital of France | not run | ✅ Paris | route → general_answer |
+
+### 10.3 Lessons learned building it
+
+| Problem | Cause | Fix |
+|---|---|---|
+| Grader rejected the mileage passage | With a bare `true/false` schema, the 3B model decided before reading; the answer was in the passage's **last** sentence | Schema with `evidence` **before** `relevant`, and a prompt telling it to read every sentence |
+| "Is 2FA required?" → not found, even after a good rewrite | The grader compared passages with the **original** question; it doesn't know 2FA = MFA | Pass the rewritten query to the grader too |
+| "mileage rate" rewritten to "…WFH… 2FA…" | The example abbreviations in the rewrite prompt leaked into unrelated queries (same bug as the C# rewriter) | Glossary applies *only if the term is in the question*; "never add topics" |
+| Pen drive routed to general knowledge | The router didn't see "work laptop" as a company topic | List devices, USB, Wi-Fi etc. in the router prompt; "if unsure, choose documents" |
+| Slow: ~45–90 s for document questions, up to ~3 min with 2 rewrites | Every grade is an LLM call (3 per retrieval) plus router, generate and grounding: 6–12 calls per question on a 4 GB GPU | Acceptable for learning. In production: a bigger or faster model, grade in one call, or skip grading when the reranker is confident |
+| Citation numbers like `[6]` with only 3 sources | The 3B model sometimes copies section numbers from the policy text | Known limitation; a bigger model, or post-checking citations, fixes it |
+
+**Takeaway:** the graph is **slower but safer**. The explicit `grade` and `check_grounded` nodes are exactly what the Semantic Kernel agent (`/sk/ask`) was missing when it made up a dress code.
 
 ---
 

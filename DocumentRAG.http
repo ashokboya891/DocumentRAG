@@ -327,3 +327,56 @@ POST {{host}}/evaluation/run
 Content-Type: application/json
 
 { "rerankingMode": "Banana", "testCaseIds": [1] }
+
+
+### ---------- 9. LANGCHAIN / LANGGRAPH (Python service, port 8001) ----------
+# Start: cd langgraph-service; .\venv\Scripts\Activate.ps1; python -m uvicorn app.main:app --host 127.0.0.1 --port 8001
+@lg = http://127.0.0.1:8001
+
+### 9.1 Health
+GET {{lg}}/health
+
+### 9.2 Retriever only (vector search + Cross-Encoder)
+POST {{lg}}/lc/retrieve
+Content-Type: application/json
+
+{ "question": "What is the mileage rate if I drive my own car for work?" }
+
+### 9.3 LangChain chain  -> INR 12 per kilometre [1]
+POST {{lg}}/lc/ask
+Content-Type: application/json
+
+{ "question": "What is the mileage rate if I drive my own car for work?" }
+
+### 9.4 LangChain chain on an uncovered topic  -> chain has no grade step: watch what it says
+POST {{lg}}/lc/ask
+Content-Type: application/json
+
+{ "question": "What is the company dress code?" }
+
+### 9.5 LangGraph  -> path: route -> retrieve -> grade -> generate -> check_grounded
+POST {{lg}}/lg/ask
+Content-Type: application/json
+
+{ "question": "What is the mileage rate if I drive my own car for work?" }
+
+### 9.6 LangGraph on an uncovered topic  -> grade finds nothing, rewrites x2, then not_found
+POST {{lg}}/lg/ask
+Content-Type: application/json
+
+{ "question": "What is the company dress code?" }
+
+### 9.7 LangGraph casual wording  -> may rewrite "wfh" before finding the remote-work policy
+POST {{lg}}/lg/ask
+Content-Type: application/json
+
+{ "question": "what about wfh?" }
+
+### 9.8 LangGraph general question  -> path: route -> general_answer
+POST {{lg}}/lg/ask
+Content-Type: application/json
+
+{ "question": "What is the capital of France?" }
+
+### 9.9 The graph as Mermaid text
+GET {{lg}}/lg/graph
