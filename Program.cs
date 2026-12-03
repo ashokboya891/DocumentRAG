@@ -3,6 +3,7 @@ using System.Text.Json;
 using Anthropic;
 using DocumentRAG.Models.Options;
 using DocumentRAG.Services;
+using DocumentRAG.Services.Agents;
 using DocumentRAG.Services.Interfaces;
 using DocumentRAG.Services.SemanticKernel;
 using Microsoft.SemanticKernel;
@@ -154,6 +155,9 @@ try
 
     builder.Services.AddKernel();
     builder.Services.AddScoped<SemanticKernelRagService>();
+
+    // ---------------- AI agents (Stage 7) ----------------
+    builder.Services.AddAgents(builder.Configuration, llmOptions, skOptions);
 
     // ---------------- Latency ----------------
     builder.Services.AddMemoryCache();

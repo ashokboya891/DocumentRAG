@@ -327,3 +327,135 @@ POST {{host}}/evaluation/run
 Content-Type: application/json
 
 { "rerankingMode": "Banana", "testCaseIds": [1] }
+
+### ---------- 10. AI AGENTS (Stage 7) ----------
+# Read "steps" in the response: it is the agent's diary. Most requests take 30-90 seconds.
+
+### 10.1 Simple agent: chooses calculate  -> 391 (fast, start here)
+POST {{host}}/agents/simple
+Content-Type: application/json
+
+{ "question": "What is 17 * 23?" }
+
+### 10.2 ReAct: search, then calculate  -> INR 1800
+POST {{host}}/agents/react
+Content-Type: application/json
+
+{ "question": "I drove my own car 150 km for work. How much money do I get back?" }
+
+### 10.3 ReAct: not in the documents  -> not found
+POST {{host}}/agents/react
+Content-Type: application/json
+
+{ "question": "What is the company dress code?" }
+
+### 10.4 Planning: two parts  -> 14 characters, 14 days
+POST {{host}}/agents/plan
+Content-Type: application/json
+
+{ "question": "What is the minimum password length, and how early must I request an international trip?" }
+
+### 10.5 Tool calling: an action  -> waits for approval, copy the id
+POST {{host}}/agents/tools
+Content-Type: application/json
+
+{ "question": "Submit a leave request for next Friday" }
+
+### 10.6 What is waiting
+GET {{host}}/agents/approvals
+
+### 10.7 Approve (put the id in the URL)  -> second click gives 404
+POST {{host}}/agents/approvals/PUT_ID_HERE
+Content-Type: application/json
+
+{ "approve": true }
+
+### 10.8 Memory: tell it something
+POST {{host}}/agents/chat
+Content-Type: application/json
+
+{ "userId": "demo", "message": "Hi, I'm Ravi and I work in the Finance team" }
+
+### 10.9 Memory: ask (also works after restarting the app)  -> Finance
+POST {{host}}/agents/chat
+Content-Type: application/json
+
+{ "userId": "demo", "message": "What team am I in?" }
+
+### 10.10 Memory: follow-up  -> understands "that" from the conversation
+POST {{host}}/agents/chat
+Content-Type: application/json
+
+{ "userId": "demo", "message": "What is the mileage rate for my own car?" }
+
+### 10.11 Memory: a secret  -> refused
+POST {{host}}/agents/chat
+Content-Type: application/json
+
+{ "userId": "demo", "message": "My password is hunter2" }
+
+### 10.12 Memory: what is stored
+GET {{host}}/agents/memory/demo
+
+### 10.13 Memory: forget me  -> 204
+DELETE {{host}}/agents/memory/demo
+
+### 10.14 Autonomous: start  -> 202, copy the id (about 2 minutes)
+POST {{host}}/agents/autonomous
+Content-Type: application/json
+
+{ "goal": "Prepare me for an international business trip" }
+
+### 10.15 Autonomous: progress (put the id in the URL)
+GET {{host}}/agents/autonomous/PUT_ID_HERE
+
+### 10.16 Autonomous: cancel
+DELETE {{host}}/agents/autonomous/PUT_ID_HERE
+
+### 10.17 Agentic RAG  -> MFA is mandatory
+POST {{host}}/agents/rag
+Content-Type: application/json
+
+{ "question": "Is 2FA required?" }
+
+### 10.18 Agentic RAG: rewrites, then gives up honestly  -> not found
+POST {{host}}/agents/rag
+Content-Type: application/json
+
+{ "question": "What is the company dress code?" }
+
+### 10.19 Agentic RAG: general knowledge  -> Paris, no search
+POST {{host}}/agents/rag
+Content-Type: application/json
+
+{ "question": "What is the capital of France?" }
+
+### 10.20 Multi-agent team: two specialists
+POST {{host}}/agents/team
+Content-Type: application/json
+
+{ "question": "What is the minimum password length, and how early must I request an international trip?" }
+
+### 10.21 Agent Framework  -> INR 12
+POST {{host}}/agents/framework
+Content-Type: application/json
+
+{ "question": "What is the mileage rate if I drive my own car for work?", "sessionId": "demo" }
+
+### 10.22 Agent Framework: same session  -> INR 1800
+POST {{host}}/agents/framework
+Content-Type: application/json
+
+{ "question": "How much is that for 150 km?", "sessionId": "demo" }
+
+### 10.23 Agent Framework workflow: Writer -> Editor
+POST {{host}}/agents/framework/workflow
+Content-Type: application/json
+
+{ "question": "What is the mileage rate if I drive my own car for work?" }
+
+### 10.24 Validation  -> 400
+POST {{host}}/agents/react
+Content-Type: application/json
+
+{ "question": "" }
