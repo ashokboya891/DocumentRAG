@@ -1,0 +1,150 @@
+﻿###
+POST http://localhost:11434/api/chat
+Content-Type: application/json
+
+{
+  "model": "llama3.2:3b",
+  "stream": false,
+  "messages": [
+    { "role": "user", "content": "What is 4837 * 2913?" },
+    { "role": "assistant", "content": "{\"tool\": \"calculate\", \"arguments\": {\"expression\": \"4837 * 2913\"}}" },
+    { "role": "user", "content": "Tool result: 4837 * 2913 = 14090181. Now answer the question in one sentence." }
+  ]
+}
+
+###
+POST http://localhost:11434/api/chat
+Content-Type: application/json
+
+{
+  "model": "llama3.2:3b",
+  "stream": false,
+  "format": "json",
+  "messages": [
+    { "role": "system", "content": "You can use these tools:\n- calculate: does arithmetic exactly. arguments: {\"expression\": \"...\"}\n- get_date: returns today's date. arguments: {}\nReply with JSON only: {\"tool\": \"<name>\", \"arguments\": {...}}" },
+    { "role": "user", "content": "What is 4837 * 2913?" }
+  ]
+}
+###
+POST http://localhost:11434/api/chat
+Content-Type: application/json
+
+{
+  "model": "llama3.2:3b",
+  "stream": false,
+  "messages": [
+    { "role": "user", "content": "What is 4837 * 2913?" },
+    { "role": "assistant", "content": "{\"tool\": \"calculate\", \"arguments\": {\"expression\": \"4837 * 2913\"}}" },
+    { "role": "user", "content": "Tool result: 4837 * 2913 = 14090181. Now answer the question in one sentence." }
+  ]
+}
+
+###an empty notebook
+POST http://localhost:11434/api/chat
+Content-Type: application/json
+
+{
+  "model": "llama3.2:3b",
+  "stream": false,
+  "format": "json",
+  "messages": [
+    { "role": "system", "content": "You solve a question step by step. Each step, use ONE tool.\nTools:\n- search_documents: searches company policy. arguments: {\"query\": \"...\"}\n- calculate: does arithmetic. arguments: {\"expression\": \"...\"}\n- finish: use when you have everything.\nReply JSON only: {\"thought\": \"...\", \"action\": \"...\", \"arguments\": {...}}" },
+    { "role": "user", "content": "Question: I drove 150 km for work in my own car. How much can I claim?\n\nSteps so far:\n(none)\n\nNext step:" }
+  ]
+}
+
+###with the notebook filled in. 
+POST http://localhost:11434/api/chat
+Content-Type: application/json
+
+{
+  "model": "llama3.2:3b",
+  "stream": false,
+  "format": "json",
+  "messages": [
+    { "role": "system", "content": "You solve a question step by step. Each step, use ONE tool.\nTools:\n- search_documents: searches company policy. arguments: {\"query\": \"...\"}\n- calculate: does arithmetic. arguments: {\"expression\": \"...\"}\n- finish: use when you have everything.\nReply JSON only: {\"thought\": \"...\", \"action\": \"...\", \"arguments\": {...}}" },
+    { "role": "user", "content": "Question: I drove 150 km for work in my own car. How much can I claim?\n\nSteps so far:\nThought: I need the mileage rate\nAction: search_documents(mileage rate)\nObservation: Mileage: INR 12 per km for personal cars.\n\nNext step:" }
+  ]
+}
+
+### Round 3: notebook has 2 entries (search + calculate) -> should say "finish"
+POST http://localhost:11434/api/chat
+Content-Type: application/json
+
+{
+  "model": "llama3.2:3b",
+  "stream": false,
+  "format": "json",
+  "messages": [
+    { "role": "system", "content": "You solve a question step by step. Each step, use ONE tool.\nTools:\n- search_documents: searches company policy. arguments: {\"query\": \"...\"}\n- calculate: does arithmetic. arguments: {\"expression\": \"...\"}\n- finish: use when you have everything.\nReply JSON only: {\"thought\": \"...\", \"action\": \"...\", \"arguments\": {...}}" },
+    { "role": "user", "content": "Question: I drove 150 km for work in my own car. How much can I claim?\n\nSteps so far:\nThought: I need the mileage rate\nAction: search_documents(mileage rate)\nObservation: Mileage: INR 12 per km for personal cars.\n\nThought: multiply\nAction: calculate(150*12)\nObservation: 150*12 = 1800\n\nNext step:" }
+  ]
+}
+### Planning: the LLM writes the to-do list
+POST http://localhost:11434/api/chat
+Content-Type: application/json
+
+{
+  "model": "llama3.2:3b",
+  "stream": false,
+  "format": "json",
+  "messages": [
+    { "role": "system", "content": "You plan searches in the company policy documents. Split the question into its separate parts and write one complete short question per part. Do not answer.\nReply with JSON only: {\"searches\": [\"<question>\", \"<question>\"]}" },
+    { "role": "user", "content": "Question: What is the minimum password length, and how early must I request an international trip?and how many leave days do I get?" }
+  ]
+}
+### 7.4 Native tool calling: round 1
+POST http://localhost:11434/api/chat
+Content-Type: application/json
+
+{
+  "model": "llama3.2:3b",
+  "stream": false,
+  "messages": [
+    { "role": "user", "content": "What is 4837 * 2913?" }
+  ],
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "calculate",
+        "description": "Does arithmetic exactly. Always use it instead of calculating yourself.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "expression": { "type": "string", "description": "e.g. '3 * 250'" }
+          },
+          "required": ["expression"]
+        }
+      }
+    }
+  ]
+}
+### 7.4 Native tool calling: round 2
+POST http://localhost:11434/api/chat
+Content-Type: application/json
+
+{
+  "model": "llama3.2:3b",
+  "stream": false,
+  "messages": [
+    { "role": "user", "content": "What is 4837 * 2913?" },
+    { "role": "assistant", "content": "", "tool_calls": [ { "function": { "name": "calculate", "arguments": { "expression": "4837 * 2913" } } } ] },
+    { "role": "tool", "content": "4837 * 2913 = 14090181" }
+  ]
+}
+### 7.5 Memory is just text in the prompt
+    ###{ "role": "user", "content": "About the user: \nRecent messages:\n(none)\n\nQuestion: Which team am I in?" }
+    ###{ "role": "user", "content": "About the user: \nRecent messages:\n(none)\n\nQuestion: Which team am I in?" }
+###
+POST http://localhost:11434/api/chat
+Content-Type: application/json
+
+{
+  "model": "llama3.2:3b",
+  "stream": false,
+  "messages": [
+    { "role": "system", "content": "Answer using ONLY the memory below. If it is not there, say \"I don't know that yet.\"" },
+    { "role": "user", "content": "About the user: User's name is Ravi; User works in the Finance team\nRecent messages:\n(none)\n\nQuestion: Which team am I in?" }
+  ]
+}
