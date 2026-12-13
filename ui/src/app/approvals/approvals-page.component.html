@@ -1,0 +1,40 @@
+<div class="page">
+  <h2>Approvals</h2>
+  <p class="intro">
+    The agent never acts on its own. When you ask it to <em>do</em> something (submit, book, apply),
+    it only <strong>proposes</strong> the action. A person approves or rejects it here. (Lesson 7.4)
+  </p>
+
+  @if (error) {
+    <p class="error">{{ error }}</p>
+  }
+
+  <h3>Waiting for a decision ({{ approvals.pending.length }})</h3>
+  @if (approvals.pending.length === 0) {
+    <p class="empty">Nothing waiting. Try in the chat: “Submit a leave request for 3 days next week”.</p>
+  }
+  @for (action of approvals.pending; track action.id) {
+    <div class="card">
+      <div>
+        <span class="type">{{ action.type }}</span>
+        <div class="details">{{ action.details }}</div>
+        <small>{{ action.createdAt | date: 'medium' }}</small>
+      </div>
+      <div class="buttons">
+        <button type="button" class="approve" (click)="decide(action.id, true)">Approve</button>
+        <button type="button" class="reject" (click)="decide(action.id, false)">Reject</button>
+      </div>
+    </div>
+  }
+
+  <h3>Decided</h3>
+  @for (item of approvals.decided; track item.action.id) {
+    <div class="card decided">
+      <div>
+        <span class="type">{{ item.action.type }}</span>
+        <div class="details">{{ item.action.details }}</div>
+      </div>
+      <span [class]="item.approved ? 'ok' : 'no'">{{ item.approved ? 'Approved' : 'Rejected' }}</span>
+    </div>
+  }
+</div>

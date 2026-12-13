@@ -5,7 +5,8 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <!-- Python service of the LangGraph branch (its venv stays on disk) and agent memory. -->
-    <DefaultItemExcludes>$(DefaultItemExcludes);langgraph-service/**;App_Data/**</DefaultItemExcludes>
+    <!-- ui/ is the Angular app: it has its own build (npm), keep it out of the .NET build. -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);langgraph-service/**;App_Data/**;ui/**</DefaultItemExcludes>
   </PropertyGroup>
 
   <ItemGroup>

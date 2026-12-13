@@ -1,0 +1,45 @@
+<div class="page">
+  <h2>How the router decides</h2>
+
+  <p>
+    Every message goes to <strong>one</strong> endpoint, <code>POST /agents/ask</code>.
+    The router (<code>Services/Agents/ChatRouter.cs</code>) picks the agent with simple C# rules,
+    checked <strong>top to bottom</strong>; the <strong>first rule that matches wins</strong>.
+  </p>
+
+  <div class="step zero">
+    <strong>Step 0: is it a follow-up?</strong>
+    A short message that points back (“How much is <em>that</em> for 150 km?”) is first rewritten into a full question
+    using the previous answer. This is the router's only LLM call.
+  </div>
+
+  <ol class="rules">
+    @for (route of automatic; track route.agent) {
+      <li>
+        <div class="head">
+          <span class="lesson">{{ route.lesson }}</span>
+          <strong>{{ route.name }}</strong>
+        </div>
+        <div>{{ route.whenToUse }}</div>
+        <div class="example">e.g. “{{ route.example }}”</div>
+      </li>
+    }
+  </ol>
+
+  <h3>Why rules, not an LLM, for routing?</h3>
+  <ul>
+    <li><strong>Free and instant</strong>: no extra minute of waiting before the real work starts.</li>
+    <li><strong>Explainable</strong>: you can always say <em>why</em> an agent was chosen (open “Why this agent?” in the chat).</li>
+    <li><strong>Testable</strong>: <code>Router_PicksTheRightAgent</code> checks one example of each kind.</li>
+    <li>The LLM is still used where rules can't work: rewriting follow-ups, and inside Agentic RAG
+      (“company question or general?”). Real products often do the same: <strong>cheap rules first, an LLM only when needed</strong>.</li>
+  </ul>
+
+  <h3>Only by hand (the dropdown)</h3>
+  <p class="muted">Teaching versions of the same jobs. Pick them in the dropdown to compare with the automatic choice.</p>
+  <ul>
+    @for (route of byHandOnly; track route.agent) {
+      <li><span class="lesson">{{ route.lesson }}</span> <strong>{{ route.name }}</strong>: {{ route.whenToUse }}</li>
+    }
+  </ul>
+</div>

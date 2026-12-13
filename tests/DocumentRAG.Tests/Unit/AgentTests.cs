@@ -505,6 +505,38 @@ public class AgentTests
         Assert.Contains(second.Steps, s => s.Kind == "tool" && s.Result!.StartsWith("Error: 0.62"));
     }
 
+    [Theory]
+    [InlineData("Remember that I work in the Sales team.", "memory")]
+    [InlineData("I am travelling to London next week", "memory")]
+    [InlineData("Submit a leave request for 3 days next week", "tools")]
+    [InlineData("Prepare me for an international business trip", "autonomous")]
+    [InlineData("Make me a checklist for my first week", "autonomous")]
+    [InlineData("What is the minimum password length, and how early must I request an international trip?", "team")]
+    [InlineData("Is 2FA required? What is the hotel limit?", "team")]
+    [InlineData("What is 17 * 23?", "simple")]
+    [InlineData("How much is the mileage reimbursement for 150 km?", "framework")]
+    [InlineData("Is 2FA required?", "rag")]
+    [InlineData("What is the mileage rate if I drive my own car for work?", "rag")]
+    [InlineData("How do I request annual leave?", "rag")]
+    public void Router_PicksTheRightAgent(string question, string expected)
+    {
+        var decision = ChatRouter.Decide(question);
+
+        Assert.Equal(expected, decision.Agent);
+
+        // The UI shows every rule, and the chosen one is the first that matched.
+        Assert.Equal(7, decision.Checks.Count);
+        Assert.Equal(expected, decision.Checks.First(c => c.Matched).Agent);
+    }
+
+    [Theory]
+    [InlineData("How much is that for 150 km?", true)]
+    [InlineData("What about international trips?", true)]
+    [InlineData("And for interns?", true)]
+    [InlineData("What is the hotel limit in London?", false)]
+    public void Router_SpotsFollowUps(string message, bool expected) =>
+        Assert.Equal(expected, ChatRouter.LooksLikeFollowUp(message));
+
     [Fact]
     public void Framework_NextTurnTrustsOnlyCheckedFacts()
     {

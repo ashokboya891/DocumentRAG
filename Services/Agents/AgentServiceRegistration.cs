@@ -64,6 +64,10 @@ public static class AgentServiceRegistration
         services.AddScoped<MultiAgentTeam>();       // 7.8
         services.AddScoped<AgentFrameworkService>(); // 7.9
 
+        // ---- The front door: one endpoint that picks the right agent ----
+        services.AddSingleton<ChatHistoryStore>();
+        services.AddScoped<ChatRouter>();
+
         return services;
     }
 }

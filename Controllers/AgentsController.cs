@@ -14,6 +14,13 @@ public record AgentGoal([Required, StringLength(1000)] string Goal);
 
 public record ApprovalDecision([Required] bool? Approve);
 
+/// <summary>One chat message for the router. Mode "auto" lets the router choose; any agent name forces that agent.</summary>
+public record AskRequest(
+    [Required, StringLength(1000)] string Message,
+    [Required, StringLength(64)] string SessionId,
+    [StringLength(64)] string? UserId,
+    [StringLength(20)] string? Mode);
+
 /// <summary>
 /// Stage 7: AI agents. One endpoint per topic, so each technique can be tried on its own.
 /// Demo only: there is no login, so userId is not verified.
@@ -164,6 +171,67 @@ public class AgentsController : ControllerBase
     public async Task<ActionResult<AgentResult>> FrameworkWorkflow(AgentQuestion request, [FromServices] AgentFrameworkService service, CancellationToken ct)
     {
         return await Run(() => service.WorkflowAsync(request.Question, ct), ct);
+    }
+
+    // ---------------- The front door: one endpoint for every question ----------------
+
+    /// <summary>Every agent the router can choose, with when to use it.</summary>
+    [HttpGet("routes")]
+    public IActionResult Routes()
+    {
+        return Ok(ChatRouter.Catalog);
+    }
+
+    /// <summary>Which agent WOULD answer? Rules only: no LLM, instant (the UI calls it while you type).</summary>
+    [HttpPost("route")]
+    public IActionResult Route(AgentQuestion request)
+    {
+        return Ok(ChatRouter.Decide(request.Question));
+    }
+
+    /// <summary>The router decides which agent answers, explains why, and runs it.</summary>
+    [HttpPost("ask")]
+    public async Task<ActionResult<RoutedReply>> Ask(AskRequest request, [FromServices] ChatRouter router, CancellationToken ct)
+    {
+        var mode = request.Mode ?? ChatRouter.Auto;
+        var known = mode == ChatRouter.Auto;
+
+        foreach (var route in ChatRouter.Catalog)
+        {
+            if (route.Agent == mode)
+            {
+                known = true;
+            }
+        }
+
+        if (!known)
+        {
+            return BadRequest($"Unknown mode '{mode}'.");
+        }
+
+        var userId = request.UserId;
+
+        if (string.IsNullOrWhiteSpace(userId))
+        {
+            userId = "demo-user";
+        }
+
+        try
+        {
+            return Ok(await router.AskAsync(request.Message, request.SessionId, userId, mode, ct));
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return StatusCode(499);
+        }
+        catch (AgentBudgetExceededException ex)
+        {
+            return StatusCode(422, ex.Message);
+        }
+        catch (InvalidOperationException ex) when (ex.Message.StartsWith("Too many background runs", StringComparison.Ordinal))
+        {
+            return StatusCode(429, ex.Message);
+        }
     }
 
     /// <summary>Runs an agent and turns the expected problems into HTTP status codes.</summary>

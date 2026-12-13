@@ -1,0 +1,168 @@
+<div class="page">
+  <section class="chat">
+    @if (messages.length === 0) {
+      <div class="welcome">
+        <h2>Ask anything about company policies</h2>
+        <p>One box for everything. The <strong>router</strong> reads your message and picks the right agent.
+          Try one example of each kind:</p>
+        <div class="examples">
+          @for (route of routes; track route.agent) {
+            @if (route.inAuto) {
+              <button type="button" class="example" (click)="useExample(route)">
+                <span class="badge">{{ route.lesson }}</span> {{ route.example }}
+              </button>
+            }
+          }
+        </div>
+      </div>
+    }
+
+    @for (message of messages; track $index) {
+      @if (message.role === 'user') {
+        <div class="bubble user">{{ message.text }}</div>
+      } @else {
+        <div class="bubble assistant">
+          @if (message.waiting) {
+            <div class="waiting">
+              <span class="dot"></span> Thinking… {{ waitedSeconds }} s
+              <small>(a small local model: often 20–60 s)</small>
+            </div>
+          }
+
+          @if (message.error) {
+            <div class="error">{{ message.error }}</div>
+          }
+
+          @if (message.reply; as reply) {
+            <!-- 1. WHO answered and WHY -->
+            <div class="route">
+              <span class="agent">{{ nameOf(reply.decision.agent) }}</span>
+              <button type="button" class="link" (click)="message.showWhy = !message.showWhy">
+                {{ message.showWhy ? 'Hide' : 'Why this agent?' }}
+              </button>
+            </div>
+
+            @if (reply.decision.original) {
+              <div class="rewrite">
+                Follow-up rewritten: “{{ reply.decision.original }}” → <strong>“{{ reply.decision.question }}”</strong>
+              </div>
+            }
+
+            @if (message.showWhy) {
+              <ol class="checks">
+                @for (check of reply.decision.checks; track check.rule) {
+                  <li [class.matched]="check.matched" [class.chosen]="check.agent === reply.decision.agent && check.matched">
+                    <span class="mark">{{ check.matched ? '✓' : '✗' }}</span>
+                    <strong>{{ check.rule }}</strong> → {{ nameOf(check.agent) }}
+                    <div class="explain">{{ check.explanation }}</div>
+                  </li>
+                }
+              </ol>
+              <p class="hint">Rules are checked top to bottom; the <strong>first ✓ wins</strong>.</p>
+            }
+
+            <!-- 2. THE ANSWER -->
+            <div class="answer">{{ message.text }}</div>
+
+            <!-- Background job (7.6) -->
+            @if (message.run; as run) {
+              <div class="run">
+                <span class="status" [attr.data-status]="run.status">{{ run.status }}</span>
+                {{ run.progress.length }} steps so far
+                @if (run.status === 'Running' || run.status === 'Queued') {
+                  <button type="button" class="link" (click)="cancelRun(message)">Cancel</button>
+                }
+              </div>
+            }
+
+            @if (reply.decision.agent === 'tools') {
+              <div class="hint">If the agent proposed an action, it waits for a human:
+                <a routerLink="/approvals">open Approvals</a>.</div>
+            }
+
+            <!-- 3. SOURCES -->
+            @if (reply.result && reply.result.sources.length > 0) {
+              <div class="sources">
+                @for (source of reply.result.sources; track source.citation) {
+                  <span class="source">[{{ source.citation }}] {{ source.fileName }}</span>
+                }
+              </div>
+            }
+
+            <!-- 4. WHAT IT DID (the diary) -->
+            @if (reply.result; as result) {
+              <div class="meta">
+                {{ result.llmCalls }} LLM calls · {{ seconds(result.elapsedMs) }} s
+                <button type="button" class="link" (click)="message.showSteps = !message.showSteps">
+                  {{ message.showSteps ? 'Hide steps' : 'Show steps (' + result.steps.length + ')' }}
+                </button>
+              </div>
+
+              @if (message.showSteps) {
+                <ol class="steps">
+                  @for (step of result.steps; track step.number) {
+                    <li>
+                      <span class="kind">{{ step.kind }}</span> {{ step.detail }}
+                      @if (step.result) {
+                        <div class="result">{{ step.result }}</div>
+                      }
+                    </li>
+                  }
+                </ol>
+              }
+            }
+
+            @if (message.run; as run) {
+              <button type="button" class="link" (click)="message.showSteps = !message.showSteps">
+                {{ message.showSteps ? 'Hide progress' : 'Show progress (' + run.progress.length + ')' }}
+              </button>
+              @if (message.showSteps) {
+                <ol class="steps">
+                  @for (step of run.progress; track step.number) {
+                    <li><span class="kind">{{ step.kind }}</span> {{ step.detail }}</li>
+                  }
+                </ol>
+              }
+            }
+          }
+        </div>
+      }
+    }
+  </section>
+
+  <form class="composer" (ngSubmit)="send()">
+    @if (preview && draft.trim().length > 2) {
+      <div class="preview">
+        Will go to <strong>{{ nameOf(preview.agent) }}</strong>
+        <span class="why">: {{ preview.reason }}</span>
+        @if (mode !== 'auto') {
+          <em>(ignored: you picked an agent by hand)</em>
+        }
+      </div>
+    }
+
+    <div class="row">
+      <select name="mode" [(ngModel)]="mode" title="Auto = the router decides">
+        <option value="auto">Auto (router decides)</option>
+        @for (route of routes; track route.agent) {
+          <option [value]="route.agent">{{ route.lesson }} {{ route.name }}</option>
+        }
+      </select>
+
+      <input
+        name="draft"
+        [(ngModel)]="draft"
+        (ngModelChange)="onTyping($event)"
+        placeholder="Ask a question, or ask it to do something…"
+        autocomplete="off"
+        [disabled]="busy" />
+
+      <button type="submit" [disabled]="busy || draft.trim().length === 0">Send</button>
+    </div>
+
+    <div class="user">
+      User id <input name="userId" [(ngModel)]="userId" class="small" />
+      <small>(used by the memory agent)</small>
+    </div>
+  </form>
+</div>
