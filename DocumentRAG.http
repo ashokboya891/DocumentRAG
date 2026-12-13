@@ -407,10 +407,10 @@ Content-Type: application/json
 { "goal": "Prepare me for an international business trip" }
 
 ### 10.15 Autonomous: progress (put the id in the URL)
-GET {{host}}/agents/autonomous/PUT_ID_HERE
+GET {{host}}/agents/autonomous/9ccadd2b
 
 ### 10.16 Autonomous: cancel
-DELETE {{host}}/agents/autonomous/PUT_ID_HERE
+DELETE {{host}}/agents/autonomous/9ccadd2b
 
 ### 10.17 Agentic RAG  -> MFA is mandatory
 POST {{host}}/agents/rag

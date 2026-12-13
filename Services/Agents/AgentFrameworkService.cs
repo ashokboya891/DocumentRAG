@@ -7,33 +7,51 @@ using Microsoft.Extensions.AI;
 
 namespace DocumentRAG.Services.Agents;
 
+/// <summary>One saved session: the framework's conversation + the facts we checked ourselves.</summary>
+public class SavedSession
+{
+    public SavedSession(JsonElement state, string known)
+    {
+        State = state;
+        Known = known;
+    }
+
+    /// <summary>The whole conversation, as the framework saved it (blocked tool calls and errors included).</summary>
+    public JsonElement State { get; }
+
+    /// <summary>Only checked facts: questions, real tool results, answers that passed the guard.</summary>
+    public string Known { get; }
+}
+
 /// <summary>Saved Agent Framework sessions (the conversation), as JSON. In memory, the newest 100.</summary>
 public class AgentSessionStore
 {
     private const int MaxKept = 100;
 
-    private readonly ConcurrentDictionary<string, JsonElement> _sessions = new ConcurrentDictionary<string, JsonElement>();
+    private readonly ConcurrentDictionary<string, SavedSession> _sessions = new ConcurrentDictionary<string, SavedSession>();
     private readonly ConcurrentQueue<string> _order = new ConcurrentQueue<string>();
 
-    public JsonElement? Get(string id)
+    public SavedSession? Get(string id)
     {
-        if (_sessions.TryGetValue(id, out var state))
+        if (_sessions.TryGetValue(id, out var saved))
         {
-            return state;
+            return saved;
         }
 
         return null;
     }
 
-    public void Save(string id, JsonElement state)
+    public void Save(string id, JsonElement state, string known)
     {
-        if (_sessions.TryAdd(id, state))
+        var saved = new SavedSession(state, known);
+
+        if (_sessions.TryAdd(id, saved))
         {
             _order.Enqueue(id); // a new session
         }
         else
         {
-            _sessions[id] = state; // an existing session: replace it
+            _sessions[id] = saved; // an existing session: replace it
         }
 
         // Forget the oldest sessions, so memory does not grow forever.
@@ -101,8 +119,13 @@ public class AgentFrameworkService
 
         if (saved != null)
         {
-            session = await agent.DeserializeSessionAsync(saved.Value, cancellationToken: ct);
-            _run.Known = saved.Value.GetRawText(); // numbers from earlier turns are known
+            session = await agent.DeserializeSessionAsync(saved.State, cancellationToken: ct);
+
+            // Numbers from earlier turns are known, but ONLY the checked ones.
+            // Not the raw conversation: it also holds our own error messages, e.g.
+            // "Error: 0.62 is in neither the question nor the search results", and trusting
+            // that text would let the invented 0.62 through on the next turn.
+            _run.Known = saved.Known;
         }
         else
         {
@@ -137,9 +160,38 @@ public class AgentFrameworkService
 
         // 6. Save the session for the next question with the same sessionId.
         var state = await agent.SerializeSessionAsync(session, cancellationToken: ct);
-        _sessions.Save(sessionId, state);
+        var known = NextKnown(_run.Known, question, _run.Evidence, answer);
+        _sessions.Save(sessionId, state, known);
 
         return _run.Finish(topic, answer, new { sessionId });
+    }
+
+    /// <summary>
+    /// The facts the next turn may trust: what was already known, the user's question,
+    /// the real tool results (errors are never evidence) and the answer if it passed the guard.
+    /// </summary>
+    internal static string NextKnown(string known, string question, string evidence, string answer)
+    {
+        var parts = new List<string>();
+
+        if (known.Length > 0)
+        {
+            parts.Add(known);
+        }
+
+        parts.Add(question);
+
+        if (evidence.Length > 0)
+        {
+            parts.Add(evidence);
+        }
+
+        if (answer != PromptTemplates.NotFoundAnswer)
+        {
+            parts.Add(answer);
+        }
+
+        return string.Join("\n", parts);
     }
 
     /// <summary>A workflow: a Writer agent and an Editor agent in sequence, over passages found by our search.</summary>

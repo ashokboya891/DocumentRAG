@@ -1,10 +1,16 @@
 using System.Text.RegularExpressions;
+using DocumentRAG.Models;
+using DocumentRAG.Models.Options;
+using DocumentRAG.Services.Interfaces;
+using Microsoft.Extensions.Options;
 
 namespace DocumentRAG.Services.Agents;
 
 /// <summary>
-/// Answers "do these passages answer the question?". The model must quote its proof,
-/// and code checks that the quote really is in the passages.
+/// Answers "do these passages answer the question?". Three checks, all must pass:
+/// 1. the LLM says "relevant" and quotes its proof sentence,
+/// 2. code checks that the quote is REAL (it is in the passages),
+/// 3. the Cross-Encoder checks that the quote is RIGHT (it is about the question).
 /// </summary>
 public class PassageGrader
 {
@@ -12,12 +18,23 @@ public class PassageGrader
 
     private readonly AgentLlm _llm;
     private readonly AgentRun _run;
+    private readonly ICrossEncoderService _crossEncoder;
+    private readonly AgentOptions _options;
 
-    public PassageGrader(AgentLlm llm, AgentRun run)
+    public PassageGrader(AgentLlm llm, AgentRun run, ICrossEncoderService crossEncoder, IOptions<AgentOptions> options)
     {
         _llm = llm;
         _run = run;
+        _crossEncoder = crossEncoder;
+        _options = options.Value;
     }
+
+    /// <summary>
+    /// The proof sentence of the last "relevant" verdict, but only when ALL 3 checks passed
+    /// (so the Cross-Encoder confirmed it). Null otherwise. The agent may quote it when
+    /// its own written answer gets blocked.
+    /// </summary>
+    public string? LastProof { get; private set; }
 
     private class Grade
     {
@@ -28,6 +45,9 @@ public class PassageGrader
 
     public async Task<bool> IsRelevantAsync(string question, string query, string passages, CancellationToken ct)
     {
+        // Forget the proof from an earlier search.
+        LastProof = null;
+
         var grade = await _llm.JsonAsync<Grade>(
             """
             Check whether the passages contain information that answers the question. Read EVERY sentence.
@@ -39,27 +59,82 @@ public class PassageGrader
             ct,
             200);
 
-        // Relevant only when the model says so AND its quote really exists.
-        var relevant = false;
-
-        if (grade != null && grade.Relevant && IsQuoteFrom(grade.Evidence, passages))
+        // Checks 1 and 2: the model says "relevant" AND its quote really exists.
+        if (grade == null || !grade.Relevant || !IsQuoteFrom(grade.Evidence, passages))
         {
-            relevant = true;
+            _run.Step("grade", "not relevant", grade?.Evidence);
+            return false;
         }
 
-        string verdict;
+        // Check 3: is the quote really ABOUT the question?
+        // A real sentence can still be the wrong one, e.g. "Is 2FA required?" proved by
+        // "Expense claims must be submitted within 30 days" (it happened, with a 3B model).
+        var score = await ProofScoreAsync(question, query, grade.Evidence, ct);
 
-        if (relevant)
+        if (score == null)
         {
-            verdict = "relevant";
-        }
-        else
-        {
-            verdict = "not relevant";
+            // The Cross-Encoder service is not running: keep the old behaviour (checks 1 and 2 only).
+            _run.Step("grade", "relevant (Cross-Encoder unavailable, LLM verdict only)", grade.Evidence);
+            return true;
         }
 
-        _run.Step("grade", verdict, grade?.Evidence);
-        return relevant;
+        var shownScore = score.Value.ToString("0.00");
+
+        if (score.Value < _options.GraderMinScore)
+        {
+            _run.Step("grade", $"not relevant: the proof is not about the question (score {shownScore})", grade.Evidence);
+            return false;
+        }
+
+        _run.Step("grade", $"relevant (proof score {shownScore})", grade.Evidence);
+        LastProof = grade.Evidence; // real AND about the question: safe to quote
+        return true;
+    }
+
+    /// <summary>
+    /// How well the proof sentence answers the question, 0 to 1, from the Cross-Encoder.
+    /// Scored against the question AND the search query, and the better score is kept:
+    /// the model does not know "2FA" (0.00), but the rewritten query
+    /// "multi-factor authentication" matches the policy sentence (1.00).
+    /// Returns null when the Cross-Encoder cannot be reached.
+    /// </summary>
+    private async Task<double?> ProofScoreAsync(string question, string query, string proof, CancellationToken ct)
+    {
+        try
+        {
+            var best = await ScoreAsync(question, proof, ct);
+
+            if (!string.IsNullOrWhiteSpace(query) && !string.Equals(query, question, StringComparison.OrdinalIgnoreCase))
+            {
+                var queryScore = await ScoreAsync(query, proof, ct);
+
+                if (queryScore > best)
+                {
+                    best = queryScore;
+                }
+            }
+
+            return best;
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested && (ex is HttpRequestException || ex is TaskCanceledException || ex is InvalidOperationException))
+        {
+            return null;
+        }
+    }
+
+    private async Task<double> ScoreAsync(string text, string proof, CancellationToken ct)
+    {
+        var candidates = new List<RetrievedChunk>();
+        candidates.Add(new RetrievedChunk { Text = proof });
+
+        var scored = await _crossEncoder.RerankAsync(text, candidates, 1, ct);
+
+        if (scored.Count == 0)
+        {
+            return 0;
+        }
+
+        return scored[0].RerankScore;
     }
 
     /// <summary>True when at least 80% of the quote's words are in the passages (allows small copying slips).</summary>

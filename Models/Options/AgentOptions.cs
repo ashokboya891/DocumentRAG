@@ -23,5 +23,12 @@ public class AgentOptions
     /// <summary>Cosine similarity a long-term memory needs to be recalled.</summary>
     public double MemoryMinScore { get; set; } = 0.3;
 
+    /// <summary>
+    /// Cross-Encoder score (0-1) the grader's proof sentence needs to count as "about the question".
+    /// Measured: wrong proofs score about 0.00002-0.001; right proofs 0.25-1.00.
+    /// (0.3 was too strict: "my own car for work" vs "personal car ... INR 12 per kilometre" scores 0.25.)
+    /// </summary>
+    public double GraderMinScore { get; set; } = 0.05;
+
     public string MemoryFile { get; set; } = "App_Data/agent-memory.json";
 }

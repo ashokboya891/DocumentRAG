@@ -1012,6 +1012,494 @@ The loop looks like ReAct, but uses the clean format. **The notebook became a ch
 
 ---
 
+### Lesson 7.5: Agent memory (short-term + long-term)
+
+#### 7.5.1 The problem
+The LLM has **no memory** (Lesson 1). "I'm Ravi, I work in Finance" … later "What team am I in?" → it can't know, unless **we send that information again**.
+**Memory is not inside the LLM. It's C# keeping notes and pasting them into the prompt**, just like RAG pastes chunks.
+
+#### 7.5.2 The idea: a doctor's whiteboard and patient file
+- **Whiteboard = SHORT-TERM memory**: today's conversation.
+  - Kept in **RAM**, so it's **LOST on restart**.
+  - Only the **last 6 messages** are kept word for word (`"ShortTermMessages": 6`). Older ones are **squeezed into a 3-sentence summary**.
+- **Patient file = LONG-TERM memory**: facts about the user ("User works in the Finance team").
+  - Kept in a **JSON file** (`App_Data/agent-memory.json`), so it **survives a restart**.
+  - Each fact is saved **with its embedding**, so it can be found by **meaning**.
+  - At most 100 facts per user; when full, the oldest is forgotten.
+
+#### 7.5.3 Try it by hand (`ollama-test.http`, "7.5 Call A / Call B")
+- **Call A**: just "What team am I in?" → it doesn't know.
+- **Call B**: the same question + "About the user: … works in the Finance team" pasted in → "Finance".
+- Same LLM. The only difference: **we pasted the memory in**. Everything else is about **what** to paste and **how much**.
+
+#### 7.5.4 The code: `Services/Agents/AgentMemory.cs`
+`AgentMemoryStore` = the **filing cabinet** (stores). `MemoryAgent` = the **doctor** (uses it).
+
+`ChatAsync` (line 278), step by step:
+- **Step 0, secret guard** (line 281): "My password is …" is refused with a C# regex. It never reaches the LLM, the history or the file.
+- **Step 1, RECALL** (`RecallAsync`, line 384): embed the message, compare it with every saved fact (cosine), keep the top 5. With 10 facts or fewer, show them all, because the small embedding model doesn't see "What team am I in?" and "User works in Finance" as similar enough.
+- **Step 2, memory text** (`BuildMemoryText`, line 422): "About the user: … / Earlier: (summary) / Recent messages: …". This is exactly what I pasted by hand in Call B.
+- **Step 3, UNDERSTAND** (line 308): the LLM sorts the message into `tell` / `recall` / `policy`, and rewrites "it" or "that" into real words.
+- **Step 4, ACT** (line 341):
+  - `tell` → `RememberAsync` pulls out short facts, embeds them and saves them.
+  - `recall` → answer from memory only ("I don't know that yet" if missing).
+  - `policy` → normal search + write.
+- **Step 5** (line 364): add the question + answer to short-term memory. `SummarizeOldAsync` (line 536) squeezes messages older than the last 6 into the summary.
+
+**The cabinet's 4 safety rules:**
+1. No secrets saved (`LooksSecret`).
+2. No duplicates: a fact more than 95% similar to an old one is skipped.
+3. At most 100 facts per user.
+4. Safe file write: write a `.tmp` file, then swap it in.
+
+**Plus one rule against LLM lies:** `IsFrom` (line 505). At least half of a fact's words must really be in the user's message. This catches the LLM copying its own example ("User's name is Sam").
+
+#### 7.5.4b Where exactly is RAM and where is the JSON file? (`AgentMemory.cs`)
+
+**SHORT-TERM = RAM only**
+- **Line 56**: `_conversations`, a dictionary where the key is the userId ("demo") and the value is that user's `Conversation`.
+- **Lines 27–35**, the `Conversation` class: `Messages` (the last messages) + `Summary` (older ones, squeezed).
+- **Why it's RAM:** it's just a normal C# variable, and variables live in RAM. Nothing ever writes it to disk.
+  - Stop the app → Windows throws away its RAM → the dictionary is gone.
+  - Start again → line 56 runs again → a new, **empty** dictionary.
+- **Why it isn't lost between 2 messages:** `AgentServiceRegistration.cs` line 38 has `services.AddSingleton<AgentMemoryStore>()`.
+  - **Singleton** = the app makes **one** object and keeps it alive until it stops. Every request uses that same object.
+  - Compare `MemoryAgent` (line 61), which is `AddScoped`: a new one for **every request**, thrown away after. That's why memory can't live inside `MemoryAgent`.
+
+**LONG-TERM = RAM + a copy in the JSON file**
+- **Lines 58–59**: `_facts` (the facts, in RAM) and `_file` (the file path).
+- **Line 63**: builds the path from `"MemoryFile": "App_Data/agent-memory.json"` (appsettings.json).
+- **LOAD at startup, lines 67–76** (the constructor, runs once when the app starts):
+  - `File.ReadAllText(_file)` reads the file from disk.
+  - `JsonSerializer.Deserialize` turns the text into C# objects.
+  - `_facts = saved`. **This is how facts come back after a restart.**
+- **SAVE on every new fact**: line 138 (`SaveAsync`) calls `WriteFileAsync()`, **lines 167–180**:
+  - Line 173: create the `App_Data` folder if it's missing.
+  - Line 178: `JsonSerializer.Serialize(_facts)` turns C# objects into text, written to `agent-memory.json.tmp`.
+  - Line 179: `File.Move(..., true)` swaps the `.tmp` file in for the real file.
+  - **Why the .tmp file?** If the app crashes in the middle of writing, only the .tmp file is half-written. The real file stays whole.
+
+**The important detail**
+- Short-term: **RAM only**. Never written to disk, so **lost on restart**.
+- Long-term: **RAM (fast to read) + a copy on disk**, written after every save and read back at startup, so it **survives**.
+- Like notes on my desk: short-term notes stay only on the desk, and the cleaner throws them away at night. Long-term notes are on the desk too, but each one is **photocopied into a drawer**, and every morning the copies come back out.
+
+**See it myself**
+1. Open `App_Data/agent-memory.json`. Ravi's facts are there; the long list of numbers is each fact's embedding.
+2. Breakpoint on **line 69**, then restart the app. It stops there, reading the file.
+3. Search the file for `Messages` or `Summary`. **Not found**: short-term memory is never written there.
+
+#### 7.5.5 Problem I hit: "timeout of 20 seconds"
+- My GPU (GTX 1650, 4 GB) keeps **only one model loaded**. A memory chat needs 2 models (all-minilm for embeddings, llama3.2:3b for chat), so they **swap**, about 11 s each time. One `/agents/chat` takes **about 55 s**.
+- The VS Code .http editor gives up after 20 s, but **the app keeps working**. Sending 10.8 again and again queued up several 1-minute jobs in Ollama, so even the simple 7.5 calls timed out.
+- **Fix:** run agent calls from **Swagger** (`https://localhost:7145/swagger`). It waits as long as needed. Send once and wait.
+- Real-world lesson: **memory costs time** (an extra embedding call + extra LLM calls). Companies pay for big GPUs or cloud models.
+
+#### 7.5.6 My Q&A
+- *Short-term vs long-term: where is each kept, and what happens on restart?* My answer: short-term is the last 6 messages in RAM and persists after a restart; long-term is a JSON file that survives restarts. Half right ✅❌
+  - Correct: RAM is **wiped on restart**, so short-term memory is **LOST**. (RAM = a whiteboard; a JSON file on disk = a notebook in the drawer.)
+  - Short-term holds the **conversation** (any messages). **Facts about the user** ("I'm Ravi") go to **long-term**.
+  - Old messages aren't just deleted; they're **squeezed into the summary**.
+  - Long-term is limited too: 100 facts per user, and duplicates are skipped.
+- *Why save facts with an embedding?* My answer: about vector ids and chunks losing relations when a long paragraph is split. ❌ (I mixed this up with **chunking**, Lesson 5.)
+  - Correct: so a fact can be **found by MEANING, not exact words**. "What team am I in?" and "User works in the Finance team" share no important words, but their meanings are close.
+  - With many facts, only the **top 5 related** ones go into the prompt, which keeps it small.
+  - It also powers the **duplicate check** (more than 95% similar = same fact).
+- *Why summarize old messages instead of sending the whole conversation?* My answer: to keep the last 6 messages, and new ones replace old ones. Half right ✅
+  - Old messages aren't thrown away; their **meaning is kept** in a 3-sentence summary.
+  - **The real WHY**: a long prompt is (1) **slower**, since every word costs time; (2) **costly** with paid models, since tokens = money; (3) **limited**, because llama3.2 here reads at most 4096 tokens (`CONTEXT 4096` in `ollama ps`); (4) **confusing** for small models, which lose track in long text.
+
+---
+
+### Lesson 7.6: Autonomous workflows (the agent works alone, in the background)
+
+#### 7.6.1 The problem
+- Big jobs take long ("Prepare me for an international business trip" took about 10 min on my GPU). Waiting blocks me, and the .http editor gives up at 20 s.
+- A **question** has one answer. A **goal** needs the agent to work out **by itself** what to find, and when it's finished.
+
+#### 7.6.2 The idea: a personal assistant + a dry cleaner's ticket
+- "Prepare me for my trip." I go back to work. The assistant **writes a checklist → does each item → reviews ("missed anything? the visa!") → decides alone when it's done**.
+- I get a **ticket number** straight away and can **peek** or **cancel** later.
+- **Two SEPARATE ideas:**
+  - **Background** = WHERE / WHEN it runs: in the back room, not while I wait (`BackgroundService`).
+  - **Autonomous** = WHO decides: the **LLM** picks its own tasks and when to stop.
+  - A background job can be non-autonomous (a fixed nightly report), and an autonomous agent can run while I wait.
+- **But** C# sets hard limits the LLM can't change.
+
+#### 7.6.3 Try it by hand (`ollama-test.http`, "7.6 Call A / Call B")
+- **Call A**: only a goal → the LLM writes its own checklist (JSON).
+- **Call B**: the **review**. Show it finished tasks and ask "anything missing?". It suggests one, or returns `"tasks": []` = "I'm done". (The findings in Call B are made-up examples.)
+
+#### 7.6.4 The code: `Services/Agents/AutonomousWorkflow.cs`, a dry cleaner's shop
+- **`WorkflowStore`** = the **counter**: takes the order, gives a ticket.
+- **`WorkflowRunner`** = the **back-room worker**: does the orders one by one.
+- **`AutonomousAgent`** = **the work** on one order.
+
+**The counter:**
+- `POST /agents/autonomous` (`AgentsController.cs` line 105) → `store.Start(goal)` → **202 Accepted** + an `id`, in milliseconds. (202 = "accepted, still working"; 200 = "here's the answer".)
+- `Start` (line 301): status `"Queued"`, put in the waiting line (`_queue`, line 293). At most **5** waiting, otherwise **429**, which protects my small GPU.
+- `GET /agents/autonomous/{id}` = status + live progress. `DELETE` = cancel (line 337).
+
+**The back-room worker** (`WorkflowRunner`, line 357):
+- A **`BackgroundService`**: starts with the app, runs until it stops (`AddHostedService`, `AgentServiceRegistration.cs` line 41).
+- Line 379: `await foreach (... ReadAllAsync ...)` = "wait for the next order, forever". It sleeps when the line is empty. **One order at a time**, because the GPU can only serve one.
+- Lines 382–383: stops on app shutdown, user cancel, or the **10-minute** limit.
+- Line 390: `CreateAsyncScope()`. There's no HTTP request back here, so it makes its own scope = a fresh budget + diary per order.
+- Status: Queued → Running → Completed / Cancelled / TimedOut / Failed. Line 410: one crashed order is marked Failed and the worker **keeps going**.
+
+**The work** (`RunAsync`, line 93):
+1. **Checklist** (line 98): the LLM splits the goal into 2–4 questions → a `Queue`.
+2. **Loop** (line 115): take a task → search → write a finding → save it in `done`. Line 117 checks "was I cancelled?".
+3. **Review** (line 143), only when the list is empty: "anything missing?" → **line 158 `todo.Enqueue(missing)` = the LLM GIVES ITSELF NEW WORK**. Or lines 151–153: "Goal covered, stopping".
+4. **Report** (line 169): **C# glues the findings together**, so nothing is lost or invented.
+
+**The LLM decides when it's DONE. C# decides when it MUST STOP:**
+- Max 5 tasks (`MaxSteps`, line 115).
+- Max 14 LLM calls (`MaxLlmCalls`). When reached, `AgentBudgetExceededException` (line 162) **keeps the findings so far**.
+- Max 10 minutes (line 383).
+- User cancel (DELETE).
+- No circles: `FirstNewTask` + `Similar` (lines 173, 244) ignore a suggestion more than half the same as a finished task.
+
+#### 7.6.5 My real run, and how to read the response
+**Only 3 things matter:**
+1. **`status`**: Queued → Running → Completed.
+2. **`result.answer`**: the report. (`result` is `null` while running.)
+3. **`steps`**: the diary, only if curious. Each step has `number`, `kind`, `detail`, `result` and `atMs` (when, in ms from the start; ÷1000 = seconds).
+
+The other parts:
+- `sources` = which PDF pieces were used (like the references in a school report).
+- `llmCalls` = how many times it asked the LLM.
+- `elapsedMs` = total time.
+- `extra.notStarted` = tasks left undone (empty = all done).
+- **`progress` is a copy of `steps`**: it's useful only WHILE running (when `result` is still null). Skip it when finished.
+
+**My run as a story:**
+1. **checklist**: 4 questions (documents, business class, meals, emergencies).
+2. Then 4 × (**tool** search → **answer** → **task done**), with **grade** = the relevance checker (7.3).
+3. **review**: "Goal covered, stopping". This time it added no new task.
+
+**What I noticed:**
+- **Honest**: travel documents → "could not find"; meals → the rule, but "no exact amount given". No guessing.
+- `llmCalls: 8` (budget 14), 4 tasks (limit 5), `elapsedMs: 622137` ≈ 10.4 min, right at the edge. The time is only checked at certain points (line 117 + inside LLM calls), so the last bit slipped just past. A fast machine would take under 1 minute.
+- **Retrieval weakness**: 2 different questions got the same top chunk ("Page 1, Purpose and scope"), and the emergency search found a **Leave**-policy chunk. Answers were still right thanks to multiple chunks + the grader. Tuning this is what evaluation (Layer 2) is for.
+- **Improvement idea:** on **TimedOut**, `result` stays null. A timeout throws `OperationCanceledException`, which skips the "keep findings" catch (line 162) and lands at line 399. A real system would build a partial report.
+- **Real world:** "Deep research" features in AI products work this way: goal → job id → plan, search, self-review in the background → report.
+
+#### 7.6.6 My Q&A
+- *Warm-up: after a restart, which memory is lost?* (I skipped it.) **Short-term** is lost, because it's only in RAM. **Long-term** survives, because it's also in the JSON file.
+- *Why 202 + an id instead of waiting?* My answer: the job can take several minutes, so instead of blocking the application we give a task id, it keeps working in the background, and we use GET with the id to see what it did. ✅
+  - Add: 202 = "accepted, still working" (200 = "here's the answer"). That's why the 20 s editor timeout didn't hit this time.
+- *What makes it autonomous? Which line gives itself new work?* My answer: the background interface makes it run in the background, but the LLM plans the to-do work and assigns tasks itself. Half right ✅
+  - **Background ≠ autonomous**: background = where/when it runs; autonomous = WHO decides (the LLM).
+  - Autonomous shows in 3 places: line 98 (own checklist), **line 158 `todo.Enqueue(missing)`** (gives itself new work), lines 151–153 (decides it's done).
+- *Why does C# also have limits? Name 2.* My answer: it may keep doing several irrelevant tasks for hours, which costs us. ✅
+  - Also: small LLMs repeat questions or never say "done", and a long run blocks the GPU for everyone.
+  - The limits: max 5 tasks, max 14 LLM calls, max 10 minutes, user cancel, no repeats (`Similar`).
+
+---
+
+### Lesson 7.7: Agentic RAG (RAG that checks its own work)
+
+#### 7.7.1 The problem
+- Normal RAG (Lesson 5): **search once → paste the chunks → answer.** It never asks "are these chunks really about my question?"
+- **Word mismatch:** I ask "Is **2FA** required?"; the policy says "**Multi-factor authentication** is mandatory". Same meaning, different words, so the search can miss it.
+
+#### 7.7.2 The idea: a careful student in a library
+1. **Route**: is this even a library question? ("Capital of France?" — I know that, no search.)
+2. **Search + grade**: does this page really answer it? **Show me the exact sentence.**
+3. **Rewrite**: if not, ask again with the **book's words** ("2FA" → "multi-factor authentication").
+4. **Give up honestly** after 3 tries: "it's not in the library".
+5. **Check the answer**: did I only write what the book says?
+
+**Agentic** = the LLM **makes decisions in between** (route, grade, rewrite, check), not just "search → answer".
+
+#### 7.7.3 Try it by hand (`ollama-test.http`, "7.7 Call A / B / C")
+- **Call A, ROUTE**: "capital of France" → `general`; "leave days" → `company`.
+- **Call B, GRADE**: "Is 2FA required?" against the real MFA sentence. It must copy the proof (`evidence`) first, then decide `relevant`.
+- **Call C, REWRITE**: "Is 2FA required?" → something like "multi-factor authentication requirement".
+
+#### 7.7.4 The code: `Services/Agents/AgenticRagAgent.cs` (`RunAsync`, line 53)
+**Part 1, ROUTE** (lines 59–78):
+- `general` → answer with no search, and C# adds "(General knowledge, not from the company documents.)" (line 75).
+- If unsure, choose `company`: it's safer to search than to invent a company rule.
+
+**Part 2, SEARCH → GRADE → REWRITE loop** (lines 85–138):
+- Line 89: search. Line 95: grade. Line 98: relevant → Part 3.
+- Line 112: out of tries (`MaxRewrites: 2`) → give up.
+- Line 120: rewrite. It's told what was **already tried**.
+- Line 131: same query as before → stop.
+- Line 140: "Nothing relevant found, so not answering".
+- At most **1 search + 2 rewrites = 3 searches**.
+
+**Part 3, ANSWER → CHECK** (lines 101–108, `CheckAsync` line 145):
+- Line 150: almost word for word from the chunks → approved, no LLM needed.
+- Line 156: otherwise the LLM checks "is every claim in the passages?".
+- Line 167: **"An unreadable verdict is not an approval"**. A garbled reply = blocked.
+- Not supported → blocked → "not found" (line 176). Better to say nothing than something wrong.
+
+**The grader: `Services/Agents/PassageGrader.cs`**
+- Lines 24–26: `Evidence` comes **before** `Relevant` in the JSON. The LLM writes in order, so it must **look for the proof first, then judge** ("show your working").
+- Line 45: relevant **only if** the LLM says yes **AND** C# confirms the quote exists.
+- `IsQuoteFrom` (line 66): at least **80%** of the quote's words must be in the chunks. A quote of fewer than 3 words ("yes", "none") doesn't count.
+- The usual pattern: **the LLM decides, C# verifies.**
+
+#### 7.7.5 My real runs
+**Run 1: "Is 2FA required?"** → "Multi-factor authentication is mandatory for email, the VPN and all cloud applications." ✅
+- The search was weak: the top chunk was **Travel** (flights), because "2FA" isn't in any document. Chunk [3] (Security policy) had the answer.
+- ⚠️ **The grader said "relevant" with the WRONG proof**: "Expense claims must be submitted… within 30 days". The sentence is real, so the C# quote check passed. **C# checks that the proof is REAL, not that it's RIGHT.** It worked out by luck: the chunks did contain the answer.
+- Because the grade passed, **there was no rewrite** (`tried` = 1 query). Rewriting happens only when the grade fails.
+- `check answer`: "taken almost word for word" → approved without the LLM.
+- Two identical `answer` steps + `llmCalls: 4` = `WriteAsync` ran twice. The code calls it once (line 101), so this was most likely the **debugger** (moving the yellow arrow back / Set Next Statement). The ~15 min was breakpoint pauses.
+
+**Run 2: "What is the company dress code?"** → "I could not find this information." ✅ (There's no dress code in the documents.)
+- Try 1: security chunk → grade "not relevant" ✅ → rewrite "standard **attire** requirement" (different words).
+- Try 2: leave chunk → "not relevant" ✅ → rewrite "standard **dress code** for employees". ⚠️ Almost the first question again. `AlreadyTried` (line 179) only catches **exact** repeats. (`Similar` in 7.6 would catch it.)
+- Try 3: classification chunk → ❌ grader said "relevant" with a **working hours** sentence (the same mistake as Run 1).
+- The **writer** found nothing about dress code and said "could not find". **The writer was the safety net.**
+- Planned road: 3× not relevant → `give up` (line 140). Actual road: wrong "relevant" → the writer refused. **The same honest answer by a different road. That's why there are several safety layers.**
+- `llmCalls: 7` = route + (grade + rewrite) × 2 + grade + answer. `sources: []` because no chunk was used.
+
+**Big lesson:** in both runs, the **grader was the weak link** (a small 3B model judges badly). Real systems use a **bigger model for grading**, or the **Cross-Encoder score** instead of the LLM's yes/no, plus a **fuzzy** repeat check.
+
+#### 7.7.6 My Q&A
+- *Normal RAG vs agentic RAG? The extra decisions?* My answer: agentic RAG reframes the question and tries again, while normal RAG searches and retrieves once; route, grade, rewrite. ✅ Mostly.
+  - Missing 2 decisions: **check answer** (block unsupported claims) and **give up honestly** after 3 failed tries.
+- *Why must the grader copy a proof sentence? What does C# do with it?* My answer: it checks that at least 80% of the matching words are there. Half right ✅ (that's the HOW).
+  - **WHY:** (1) the LLM must **look before it judges** (`Evidence` comes before `Relevant`); (2) C# can **catch a made-up proof**.
+  - What it **can't** catch: a **real** sentence that doesn't answer the question (both my runs).
+- *Why rewrite instead of giving up after one search?* My answer: agentic RAG can retry 3 times to rewrite the question and generate a relevant response. Half right ✅ (that's the WHAT).
+  - **WHY:** people and documents use **different words**: "2FA" vs "multi-factor authentication". The rewrite uses the document's words ("spell out abbreviations").
+  - It doesn't always produce an answer: after 3 failed tries it **gives up honestly** (the dress code run).
+
+#### 7.7.7 Improvement idea: make the grader judge better (do later)
+**Do I need an expensive model? No.** A bigger model helps, but cheaper fixes often work better.
+
+**Why it failed:** we gave a small 3B model a **hard job**: read 3–5 long chunks at once, find one sentence, judge it. It got lost and grabbed a real but unrelated sentence. So: **make the job smaller, use a better-suited tool, check more strictly.**
+
+From cheapest to most expensive:
+- [x] **1. Cross-Encoder as the judge** (best value, I already have it: the FastAPI service on port 8000).
+  - A model **trained for exactly one job**: "how well does this passage answer this question?". It gives a **score**, not a yes/no.
+  - LLM = a general talker; Cross-Encoder = a **specialist** (a thermometer vs asking a friend "do I feel hot?").
+  - Fast (milliseconds), consistent (same input = same score). Score above a threshold = relevant; below = rewrite.
+- [x] **2. Check the proof is ABOUT the question, not just REAL.**
+  - Today C# only checks the quote **exists** (`IsQuoteFrom`).
+  - Add: is the quote **close in meaning** to the question? Embedding + cosine (Lesson 4), or the Cross-Encoder score.
+  - "Is 2FA required?" vs "Expense claims… within 30 days" → very low score → rejected. **This would have caught both mistakes in my runs.**
+- [ ] **3. Grade one chunk at a time.** 5 small questions instead of 1 big one. Small models do better on small jobs. Costs more LLM calls (slow on my GPU), so try 1–2 first.
+- [ ] **4. Better prompt with examples (few-shot).** Show a good and a bad example (2FA question + an expense chunk → `relevant: false`). Small models copy examples very well.
+- [ ] **5. A bigger model only for grading.**
+  - Local: my 4 GB GPU can't fit 7B well, so it would be slow.
+  - Cloud: the project has `ClaudeChatService`, and `"JudgeProvider"` already switches the **evaluation** judge to Claude (not the agent's grader yet; the same idea could apply).
+  - Most accurate, but **costs money per call** and the data leaves my machine.
+  - Real companies **mix**: a cheap model for everyday work, a strong model only where mistakes are costly.
+- [ ] **6. Measure, don't guess (Layer 2).** A small test set: ~20 × (question, chunk, relevant yes/no), including my 2 failed cases. Count correct answers **before and after** a change.
+
+**Plan:** do **1 + 2 together** (tools I already have, no new model, free, faster than today's LLM grader). A bigger model only if the tests (6) show it's still not good enough.
+
+**✅ Fixes 1 + 2 were built on 2026-12-13, plus a quote fallback. The full before/after story is in 7.7.8 below.**
+
+#### 7.7.8 The fix story: what went wrong, what I changed, what happens now
+
+**The agent's road (remember this picture):**
+```
+question → ROUTE → SEARCH → GRADE ("is this chunk relevant? copy the proof sentence")
+                      ↑         ↓ no
+                      └─ REWRITE (max 2 times) ──→ GIVE UP ("not found")
+                                ↓ yes
+                             WRITE the answer → CHECK the answer → user
+```
+Two places on this road were broken: **GRADE** (problem 1) and **after CHECK** (problem 2).
+
+---
+
+**PROBLEM 1: the grader accepted a WRONG proof**
+
+*What it was like before:* the grader had only **2 checks**:
+1. the LLM says `relevant: true` and copies a proof sentence;
+2. C# checks the sentence **really exists** in the chunks (`IsQuoteFrom`, 80% of the words).
+
+*Where it went wrong (my real runs):*
+- Question: "Is 2FA required?"
+  - Proof the LLM copied: *"Expense claims must be submitted through the expense system within 30 days…"*
+  - Check 1 ✔ (the LLM said yes). Check 2 ✔ (the sentence really is in a travel chunk).
+  - → **Accepted!** A sentence about expenses "proved" a question about passwords.
+- Question: "What is the company dress code?"
+  - Proof: *"Employees are expected to follow the working hours…"* → **accepted** the same way.
+- **Why:** check 2 only proves the sentence is **REAL**. It can't tell if it's the **RIGHT** sentence. The small 3B model picked a real but unrelated sentence.
+- The final answers were OK only **by luck** (the writer happened to save them).
+
+*The fix: a 3rd check, the Cross-Encoder* (my FastAPI service on port 8000, a small model trained only to score "does this text answer this question?", 0 to 1).
+- I measured first:
+  - wrong proofs from my runs → **0.00**;
+  - right proofs (business class, hotel limit, mileage) → **0.76 to 1.00**;
+  - so the pass mark was set to **0.3**.
+  - ⚠️ **Later (7.9) this proved too strict:** "What is the mileage rate if I drive my **own car for work**?" vs "**personal car** … INR 12 per kilometre" (a RIGHT proof in different words) scored only **0.25** and was rejected. Wrong proofs score about **0.00002**, so the pass mark is now **0.05** (`"GraderMinScore": 0.05`). **Lesson: I measured too few right examples. Test with the user's everyday words too, not only the document's words.**
+- Surprise: "Is **2FA** required?" vs the real MFA sentence → **0.00** (the model doesn't know the abbreviation), but "**multi-factor authentication**" → **1.00**.
+  - So check 3 scores the proof against the **question AND the search query**, and keeps the **better** score. After a rewrite, the query has the document's words.
+- If the Cross-Encoder service is not running → use checks 1 + 2 only (the step says "Cross-Encoder unavailable"). The app never breaks because of it.
+
+*What happens now:*
+- 2FA: *"Taxis, ride-hailing services… are reimbursed"* → **"not relevant: the proof is not about the question (score 0.00)"** → rewrite → the MFA sentence → **"relevant (proof score 1.00)"** ✅
+- Dress code: the "working hours" proof → **rejected (0.00)** → `give up` ✅ (the planned road, not luck).
+
+*Where in the code:* `PassageGrader.cs` → `IsRelevantAsync` (check 3), `ProofScoreAsync` (question vs query, keep the best), `ScoreAsync` (calls the Cross-Encoder).
+
+*Trade-off:* stricter means a right sentence with a low score can be rejected (the helpline sentence scored 0.001 for "emergencies abroad"). Then it rewrites or says "not found". **It's safer to miss than to accept a wrong proof.**
+
+---
+
+**PROBLEM 2: the right sentence was found, but the user got "not found"**
+
+*What it was like before:* after the grader said "relevant", the **writer** wrote an answer in its own words, and the **checker** verified it. If the checker blocked it → "I could not find this information." Nothing else.
+
+*Where it went wrong (my real run, AFTER fix 1):*
+- The grader found the perfect proof: *"Multi-factor authentication is mandatory for email, the VPN and all cloud applications."* (score **1.00**)
+- The writer wrote: *"According to fact [4], **section 9, 'Policy review'** states that… This **implies**… but it **does not explicitly state**…"*
+  - It made up a section name, cited the wrong number ([4] instead of [3]), and added its own guessing.
+- The checker: **"NOT supported, blocked"** (correct: those claims aren't in the chunks).
+- The user got **"I could not find this information"**, which is **wrong**: the answer was there, already found and verified.
+- **Lesson: fix one weak link, and the next one becomes visible** (grader fixed → now the writer is the weak link).
+
+*The fix: a quote fallback* (an "extractive fallback"): **if writing in your own words fails, quote the source.**
+- The grader now **remembers** the proof it accepted: `PassageGrader.LastProof`.
+  - Saved **only when all 3 checks passed** (real AND right).
+  - Not saved when the Cross-Encoder is down, because a proof checked only by the LLM isn't safe (remember the expense sentence!).
+- New step 4 in `AgenticRagAgent.cs`: if the answer ended as "not found" **but** a verified proof exists → answer with **that exact sentence + its citation**.
+- `QuoteAnswer` looks through the passages (`[3] (File.pdf)` headers) to find **which one** the sentence came from, and adds `[3]`.
+- Why it's safe: the sentence is word for word from the document, and it was checked twice (it's real + Cross-Encoder ≥ 0.3). It can't invent anything.
+
+*What happens now:*
+- 2FA: … → grade **1.00** → writer invents "section 9" → check **blocks** it → **`quote fallback`** → *"Multi-factor authentication is mandatory for email, the VPN and all cloud applications. [3]"*, and [3] = `Information_Security_Acceptable_Use_Policy.pdf` ✅ the right file.
+- Dress code: no verified proof → **nothing to quote** → still `give up` ✅. The fallback can't make up an answer.
+
+---
+
+**BEFORE vs AFTER in one look**
+- **2FA:**
+  - Before: a wrong proof (expenses) accepted → right answer only by luck.
+  - After fix 1: right proof found, but the writer blocked → "not found" ❌.
+  - After fix 2: **the correct quote + [3]** ✅.
+- **Dress code:**
+  - Before: a wrong proof (working hours) accepted → saved by luck at the writer.
+  - After: wrong proof **rejected (0.00)** → `give up` on purpose ✅.
+- **The grader's checks:** before = 2 (the LLM says yes + the quote is real); after = **3** (+ the Cross-Encoder says it's about the question).
+- **When the written answer is blocked:** before = "not found"; after = **the verified quote** (if there is one).
+
+**Files changed:**
+- `Services/Agents/PassageGrader.cs`: check 3 + `LastProof`.
+- `Services/Agents/AgenticRagAgent.cs`: step 4 quote fallback + `QuoteAnswer`.
+- `Models/Options/AgentOptions.cs` + `appsettings.json`: `GraderMinScore`.
+- `tests/.../AgentTests.cs`: 5 new tests (rejects a wrong proof, accepts a right proof, Cross-Encoder down, the quote fallback, citation finding) + 1 changed (no verified proof → still blocked).
+
+**Bigger lessons to remember**
+1. **Measure before choosing a number.** I sent real cases to the Cross-Encoder before picking 0.3.
+2. **Use a specialist for judging.** A small model trained for one job (Cross-Encoder) beats a general LLM saying yes/no.
+3. **C# checks "real"; a scorer checks "right".** Both are needed.
+4. **Fix one weak link → the next one shows.** Improve one layer at a time, and re-run real questions each time.
+5. **When unsure, quote; don't paraphrase.** A quote can't invent.
+6. **Safety must never make up answers.** The fallback only quotes what passed every check, so the dress code still says "not found".
+
+### Lesson 7.8: Multi-agent systems (a team instead of one agent)
+
+#### 7.8.1 The problem
+One question can hold **two topics**: *"What is the minimum password length, and how early must I request an international trip?"*
+- `/agents/rag` searches **once** with the whole question. The router said "general", so it answered from general knowledge (wrong for our company).
+- One search for two topics finds chunks for **one** topic at best.
+
+#### 7.8.2 The idea: a hospital
+- **Reception (supervisor)** reads your problem and sends each part to the right department. It doesn't treat you.
+- **Departments (specialists)** each handle one part.
+- **The doctor writing the discharge letter (writer)** merges the reports into one letter.
+- **The senior doctor (critic)** checks the letter against the reports before it goes out.
+- It's the **same LLM** in every role. Only the instructions and the input change.
+
+#### 7.8.3 Try it by hand (`ollama-test.http`, "7.8 Call A / B / C")
+- **Call A (supervisor):** the LLM splits the question into `[{agent, question}]` JSON.
+- **Call B (critic):** I gave it a draft with an invented "must be changed every 90 days". ❌ **It approved it**, even at temperature 0. (Temperature 0 = the same answer every time, not a smarter answer.)
+- **Call C (claim-by-claim critic):** "Split the draft into short claims. For EACH claim, say whether the reports state it." ✅ It caught "90 days" twice and approved the clean draft. It cost more: about 70 tokens (~3.3 s) vs 12 (~0.4 s). **Make the judge do small, concrete checks instead of one big yes/no.**
+
+#### 7.8.4 The code: `Services/Agents/MultiAgentTeam.cs`
+1. **Supervisor** (`SuperviseAsync`, line 165): the specialist list (lines 15–20) goes into the prompt (lines 167–182). Then **C# checks the plan** (lines 185–212): at most 3 tasks, no empty questions, only known specialist names (`ContainsKey`). If nothing valid is left, everything goes to `hr`.
+2. **Specialists** (lines 79–96): for each task, search (line 81) → write an answer from the found passages (line 89) → keep the report unless it's "not found".
+3. **Three doors** after the specialists:
+   - 0 reports → "not found" (lines 98–101);
+   - 1 report → return it directly, **no writer and no critic** (lines 104–107);
+   - 2+ reports → merge and check.
+4. **Writer** (lines 110–118): C# glues "From the hr specialist: …" blocks together, and the same `AgentWriter` merges them into one draft.
+5. **Critic** (lines 121–131): it gets the question + reports + draft. `"problem"` comes **before** `"approved"` (evidence before verdict, as in 7.7). Line 131: approved only if the draft isn't "not found" **AND** the JSON is valid **AND** approved = true.
+6. **Fallback** (lines 146–158): if rejected, C# joins the **original reports** (no LLM).
+7. `_run.Finish` (line 161) → `AgentGuard.CleanAnswer` (`AgentRun.cs:156`) strips "According to fact [n]," from each line. That's why the final answer has no [1]/[4].
+
+#### 7.8.5 My good catch: "the specialist role is never used in a prompt" ⭐
+I read the code and noticed it myself. **True:**
+- The role description is used **only** in the supervisor's prompt (line 169), to help it choose.
+- The role name is used only as a **label**: the team list (line 73), step names (lines 85, 90), "From the hr specialist:" (line 114).
+- Every specialist runs the **same** generic `AgentWriter` prompt (line 89) and searches **all** documents. **The only difference is the question each gets.**
+- So the benefit here comes **entirely from splitting** the question, not from specialist knowledge.
+
+**Real specialists** would each have: (1) **their own system prompt** ("You are the IT security specialist…"), (2) **their own documents** (IT searches only the IT policy), (3) **their own tools** (and can't touch other teams' tools, which is safer).
+**⚠️ But routing must be fixed first:** the supervisor sent passwords to `hr` in **3 out of 3 runs**. Today that's harmless (everyone searches everything). With real specialists, HR would search only HR documents and find **nothing**. Fix: C# double-checks with keywords ("password", "MFA" → `it`). **Strengthen one part, and the weak part next to it starts to matter.** (Possible exercise for later.)
+
+#### 7.8.6 My real run (`POST /agents/team`, 10.20) and how to read it
+| Steps | What happened |
+|---|---|
+| 1 | supervisor: passwords → `hr` ⚠️ (should be `it`), trip → `travel` |
+| 2–5 | hr: search found the Security policy, grade 0.98, report "14 characters" |
+| 6–8 | travel: search found the Travel policy (strong score, so no grade), report "department head approval + 14 days" |
+| 9 | writer merge: ⚠️ **lost "approval from the department head"** |
+| 10 | critic: rejected, "does not acknowledge the approval requirement" ✅ correct this time |
+| 11 | supervisor: "Using the specialists' reports as they are" → the final answer is complete ✅ |
+
+- `llmCalls: 6` = supervisor + grade + hr write + travel write + merge + critic. `/agents/rag` uses ~3–4. **Multi-agent costs more, so use it only for multi-part questions.**
+- `elapsedMs: 602287` (10 min) = mostly **my breakpoint pauses**. Look at the `atMs` gaps (87 s, 123 s, 301 s). One LLM call takes ~3–20 s.
+- **The critic is unreliable both ways:** it approved invented "90 days" (Call B) but caught a lost fact here. That's why the **C# fallback** exists, and why the claim-by-claim prompt (Call C) is the better critic.
+
+#### 7.8.7 My Q&A
+**Part 1 (specialists):**
+- *What does the supervisor do?* My answer: it splits the task to the task-specific specialists. ✅ Missing: it **doesn't search or write** itself; it only decides who does what.
+- *Q2:* left blank. Answer given: C# validates the supervisor's plan (max 3, known names, fallback to `hr`) because the LLM's JSON can't be trusted.
+- *How are the specialists different?* My answer: same LLM, but a different system prompt per task. ❌ Half right: same LLM ✅, but the **system prompt is the same**. Only the **question** differs. (That led to my good catch in 7.8.5.)
+
+**Part 2 (writer, critic, fallback)**, answered for me this time:
+1. *Why does 1 report skip the writer and critic?* There's nothing to merge. Rewriting one report would cost **2 extra LLM calls** (~10–20 s) and give a chance to **lose or invent** something, for no gain.
+2. *What did the merge lose, and how was it still correct?* It lost **"approval from the department head"**. The critic rejected the draft, and C# fell back to the original reports, which still had it.
+3. *Why are plain reports safe but the rejected draft not?* Each report was written **directly from the passages** and passed the checks (grade, number guard). The draft is a **rewrite of a rewrite**, so each extra LLM pass can drop or add facts, and the critic already said it was wrong. The plain reports look less polished but are **complete and true**. **Correct beats pretty.**
+4. *Critic sends broken JSON: approved or rejected?* **Rejected.** `review` is null, so `review != null` fails on **line 131** and the step says "rejected: no usable verdict". Right choice: **when unsure, say no**. Rejecting only costs polish (we still have the safe reports), while approving blindly could ship an invented fact.
+
+**Bigger lessons**
+1. **Splitting is the main win** of multi-agent. One search per topic finds better chunks.
+2. **Each LLM rewrite can lose or add facts.** Fewer rewrites = fewer chances to go wrong.
+3. **An LLM judge needs a C# safety net** (fallback), and works better with small concrete checks (claim by claim).
+4. **Costs more calls**, so only use a team for questions that really have several parts.
+
+### Lesson 7.9: Microsoft Agent Framework (the ready-made kit)
+
+#### 7.9.1 The whole lesson in one statement ⭐
+**Microsoft Agent Framework is Microsoft's ready-made kit for everything we built by hand in 7.1–7.8: the agent loop, tools, memory (session) and teams (workflows). It does the work in a few lines, but it does NOT check whether answers are true. That stays our job.**
+- Cooking from scratch (7.1–7.8) vs a ready meal kit (7.9): same food, less work. I learned to cook first so I know what's inside the box when it goes wrong.
+
+#### 7.9.2 The 3 things it gives (and my runs)
+1. **An agent that decides by itself**: `new ChatClientAgent(llm, rules, "PolicyAgent", tools)` + `agent.RunAsync(question)`. I asked for the mileage rate, it searched by itself, and it answered INR 12. One line = the whole 7.4 loop.
+2. **Memory = a session**: "How much is that for 150 km?" with the same `sessionId` → it remembered INR 12, called `calculate(12*150)` → 1800. A different `sessionId` = no memory → "not found".
+   - The memory is NOT in the LLM. It's the old chat that gets **sent again** (my by-hand Calls A/B/C in `ollama-test.http` showed this: 68 vs 110 tokens sent).
+   - `sessionId` is our app's label for "which saved chat". Ollama never sees it.
+3. **A team in a line = a workflow**: `AgentWorkflowBuilder.BuildSequential(...)`: the Writer writes → the Editor cleans up. (The Editor dropped the [1] citation even though it was told to keep it. Small LLMs don't follow every rule.)
+
+#### 7.9.3 What MAF covers from my lessons
+- ✅ Ready-made: simple agent (7.1), the ReAct-style tool loop (7.2), tool calling + approval (7.4), short-term memory (7.5), teams (7.8: sequential, concurrent, handoff, group chat).
+- 🟡 Partly: planning (7.3), long-term memory (7.5), background jobs (7.6, has checkpoints), agentic RAG (7.7, build it as a workflow).
+- ❌ Still ours: checking answers (number guard, grader, quote check), deciding what's safe to remember, choosing good limits.
+
+#### 7.9.4 Two bugs found today (fixed by Claude)
+- **$93 bug:** a blocked invented number (0.62) was saved inside our own error message in the session, and the next turn trusted the whole saved chat → "$93". **Fix:** the session now keeps a separate **fact sheet** (`SavedSession.Known`: questions, real tool results, approved answers). The LLM reads the diary; the guard trusts only the fact sheet. Lesson: **memory remembers mistakes too.**
+- **Grader limit too strict:** the right sentence in different words scored 0.25 < 0.3 → rejected. **Fix:** 0.05 (wrong proofs score ~0.00002). Lesson: **measure with the user's everyday words, not only the document's words.**
+
+#### 7.9.5 Breakpoints to revisit (when I have energy)
+- Agent + memory: `AgentFrameworkService.cs` 109 (agent created), 122/132 (session loaded / new), **142 (`RunAsync`, everything happens inside)**, `AgentChatClient.cs` 26 (MAF calls the LLM) and 94 (MAF runs a tool), then 162 (session saved).
+- Workflow: 203 (C# search), 224 (team connected), 251 (Writer/Editor writing), 289 (our guard).
+
+---
+
 ## Part 3: Quick revision (read before sleep)
 
 1. An LLM guesses the next word. It has no memory, is bad at maths, doesn't know my data, and can't act.
@@ -1026,7 +1514,23 @@ The loop looks like ReAct, but uses the clean format. **The notebook became a ch
 
 9. Tool calling (7.4): the LLM still decides, but the menu goes in a `tools` field and the order comes back in `tool_calls` (no parsing). Role `tool` carries the result back. Actions (submit) are only PROPOSED; a human approves; C# writes the message; approve works once.
 
+10. Memory (7.5): memory = C# pasting notes into the prompt. SHORT-TERM = the conversation in RAM (lost on restart), last 6 messages + a summary of older ones. LONG-TERM = user facts in a JSON file (survives restart), saved with embeddings so they're found by MEANING. Summarize because long prompts are slow, costly, limited (4096 tokens) and confusing. Secrets never stored.
+
+11. Autonomous workflow (7.6): POST a GOAL → 202 + id (a ticket) → a BackgroundService works on it, one job at a time → GET the id to watch status / progress → result.answer. Background = where/when it runs; autonomous = the LLM decides (own checklist, line 158 adds its own new task, decides when done). C# decides when it MUST stop: 5 tasks, 14 LLM calls, 10 min, cancel, no repeats. C# glues the report.
+
+12. Agentic RAG (7.7): normal RAG = search once → answer. Agentic RAG adds decisions: ROUTE (company or general?) → SEARCH → GRADE (copy the proof sentence first; C# checks it really exists) → REWRITE with the document's words (2FA → multi-factor authentication), max 3 searches → ANSWER → CHECK the answer (block unsupported claims) → or GIVE UP honestly. C# can check a proof is REAL, not that it's RIGHT, so several safety layers back each other up.
+
+13. My grader fixes (7.7.8): PROBLEM 1, the grader accepted REAL but WRONG proofs (an expense sentence "proved" 2FA) → FIX: a 3rd check, the Cross-Encoder score ≥ 0.3 (wrong proofs scored 0.00, right ones 0.76–1.00), against the question AND the rewritten query. PROBLEM 2, the right sentence was found but the writer invented "section 9" → blocked → "not found" → FIX: quote fallback, answer with the verified sentence + [n]. Fix one weak link → the next one shows. When unsure, quote.
+
+14. Multi-agent (7.8): SUPERVISOR splits the question (C# validates the plan: max 3, known names) → SPECIALISTS each search + answer one part → 1 report = return it directly; 2+ = WRITER merges → CRITIC checks (problem before verdict) → if rejected or broken JSON, C# falls back to the plain reports. Same LLM in every role. Here the specialists share one prompt, so the win comes from SPLITTING. Real specialists need their own prompt/docs/tools AND reliable routing (passwords went to hr 3/3 times). Each rewrite can lose facts; correct beats pretty.
+
+15. Microsoft Agent Framework (7.9): a ready-made kit = agent (`RunAsync` runs the tool loop) + session (the old chat sent again; memory is NOT in the LLM) + workflows (agents in a line or team). It does the work but doesn't check the truth. Our guards stay. Memory remembers mistakes too, so trust only checked facts.
+
 ## Part 4: Open questions for later
+
+- Lesson 7.9: run the breakpoint tours (7.9.5) when fresh; quick-check questions not answered yet.
+
+- Lesson 7.8: build real specialists (role prompt + own documents + C# keyword routing check), and put the claim-by-claim critic (Call C) into `MultiAgentTeam.cs`.
 
 - Lesson 5: look again at line 93 → `messages` → the user message, and see "Sources… Question…" with my own eyes.
 - Lesson 6: run Round 3 by hand in `ollama-test.http` (it was blocked by the GPU memory error).

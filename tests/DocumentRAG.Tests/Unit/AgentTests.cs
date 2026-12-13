@@ -40,8 +40,42 @@ public class AgentTests
         ];
     }
 
+    /// <summary>A pretend Cross-Encoder: returns the score we choose, or fails like a stopped service.</summary>
+    private sealed class FakeCrossEncoder : ICrossEncoderService
+    {
+        public float Score { get; set; } = 1f;
+
+        public bool IsDown { get; set; }
+
+        public Task<List<RetrievedChunk>> RerankAsync(string question, List<RetrievedChunk> chunks, int topK, CancellationToken ct = default)
+        {
+            if (IsDown)
+            {
+                throw new HttpRequestException("Cross-Encoder is not running.");
+            }
+
+            var result = new List<RetrievedChunk>();
+
+            foreach (var chunk in chunks)
+            {
+                var scored = chunk.Clone();
+                scored.RerankScore = Score;
+                result.Add(scored);
+            }
+
+            return Task.FromResult(result);
+        }
+
+        public Task<bool> IsHealthyAsync(CancellationToken ct = default)
+        {
+            return Task.FromResult(!IsDown);
+        }
+    }
+
     private sealed class Setup
     {
+        public FakeCrossEncoder CrossEncoder { get; } = new FakeCrossEncoder();
+
         public IOptions<AgentOptions> Options { get; }
         public AgentRun Run { get; }
         public AgentLlm Llm { get; }
@@ -58,7 +92,7 @@ public class AgentTests
             Llm = new AgentLlm(new ScriptedLlm(replies), Run);
             Tools = new AgentToolbox(new FakeTools(search), Run);
             Writer = new AgentWriter(Llm, Run);
-            Grader = new PassageGrader(Llm, Run);
+            Grader = new PassageGrader(Llm, Run, CrossEncoder, Options);
         }
     }
 
@@ -216,9 +250,99 @@ public class AgentTests
         var s = new Setup(_ => Mileage, 10,
             """{"type":"company"}""", """{"evidence":"reimbursed at INR 12 per kilometre","relevant":true}""", "Mileage is paid weekly [1].", verdict);
 
+        // Cross-Encoder down = the proof is NOT verified, so there is nothing safe to quote.
+        s.CrossEncoder.IsDown = true;
+
         var result = await new AgenticRagAgent(s.Llm, s.Tools, s.Writer, s.Grader, s.Run, s.Options).RunAsync("Mileage?", Ct);
 
         Assert.Equal(PromptTemplates.NotFoundAnswer, result.Answer);
+    }
+
+    [Fact]
+    public async Task AgenticRag_QuotesVerifiedProofWhenWrittenAnswerIsBlocked()
+    {
+        // The 2FA run: the grader found the right sentence (score 1.00),
+        // but the writer added a made-up section name and the check blocked it.
+        var s = new Setup(_ => Mileage, 10,
+            """{"type":"company"}""",
+            """{"evidence":"Mileage is reimbursed at INR 12 per kilometre.","relevant":true}""",
+            "According to the policy section on review, mileage is reimbursed weekly [1].",
+            """{"supported":false}""");
+
+        var result = await new AgenticRagAgent(s.Llm, s.Tools, s.Writer, s.Grader, s.Run, s.Options).RunAsync("Mileage rate?", Ct);
+
+        Assert.Equal("Mileage is reimbursed at INR 12 per kilometre. [1]", result.Answer);
+        Assert.Contains(result.Steps, x => x.Kind == "quote fallback");
+    }
+
+    [Theory]
+    [InlineData("Mileage is reimbursed at INR 12 per kilometre", "Mileage is reimbursed at INR 12 per kilometre. [1]")]
+    [InlineData("MFA is mandatory for the VPN.", "MFA is mandatory for the VPN. [2]")]
+    [InlineData("This sentence is in no passage at all.", "This sentence is in no passage at all.")]
+    public void QuoteAnswer_CitesThePassageTheProofCameFrom(string proof, string expected)
+    {
+        var passages = "[1] (Travel.pdf)\r\nMileage is reimbursed at INR 12 per kilometre.\r\n\r\n[2] (Security.pdf)\r\nMFA is mandatory for the VPN.\r\n";
+
+        Assert.Equal(expected, AgenticRagAgent.QuoteAnswer(proof, passages));
+    }
+
+    // A REAL sentence that does not answer the question (the bug seen with "Is 2FA required?").
+    private const string Mixed = "[1] (Travel.pdf)\nExpense claims must be submitted within 30 days of the trip.";
+
+    [Fact]
+    public async Task Grader_RejectsRealProofThatIsNotAboutTheQuestion()
+    {
+        var s = new Setup(_ => Mixed, 10,
+            """{"evidence":"Expense claims must be submitted within 30 days of the trip.","relevant":true}""");
+        s.CrossEncoder.Score = 0.0f; // measured: this pair really scores 0.00
+
+        var relevant = await s.Grader.IsRelevantAsync("Is 2FA required?", "Is 2FA required?", Mixed, Ct);
+
+        Assert.False(relevant);
+        Assert.Contains(s.Run.Steps, x => x.Detail.Contains("not about the question"));
+    }
+
+    [Fact]
+    public async Task Grader_AcceptsProofThatIsAboutTheQuestion()
+    {
+        var s = new Setup(_ => Mileage, 10,
+            """{"evidence":"Mileage is reimbursed at INR 12 per kilometre.","relevant":true}""");
+        s.CrossEncoder.Score = 0.9f;
+
+        var relevant = await s.Grader.IsRelevantAsync("Mileage rate?", "Mileage rate?", Mileage, Ct);
+
+        Assert.True(relevant);
+    }
+
+    [Fact]
+    public async Task Grader_AcceptsRightProofInDifferentWords()
+    {
+        // 7.9 workflow run: "What is the mileage rate if I drive my own car for work?" vs
+        // "personal car ... INR 12 per kilometre" really scores 0.25. The old pass mark (0.3) rejected it.
+        var s = new Setup(_ => Mileage, 10,
+            """{"evidence":"Mileage is reimbursed at INR 12 per kilometre.","relevant":true}""");
+        s.CrossEncoder.Score = 0.25f;
+
+        var relevant = await s.Grader.IsRelevantAsync(
+            "What is the mileage rate if I drive my own car for work?",
+            "What is the mileage rate if I drive my own car for work?",
+            Mileage,
+            Ct);
+
+        Assert.True(relevant);
+    }
+
+    [Fact]
+    public async Task Grader_UsesLlmVerdictWhenCrossEncoderIsDown()
+    {
+        var s = new Setup(_ => Mileage, 10,
+            """{"evidence":"Mileage is reimbursed at INR 12 per kilometre.","relevant":true}""");
+        s.CrossEncoder.IsDown = true;
+
+        var relevant = await s.Grader.IsRelevantAsync("Mileage rate?", "Mileage rate?", Mileage, Ct);
+
+        Assert.True(relevant);
+        Assert.Contains(s.Run.Steps, x => x.Detail.Contains("Cross-Encoder unavailable"));
     }
 
     [Fact]
@@ -311,5 +435,91 @@ public class AgentTests
             Assert.NotNull(store.Start("goal"));
 
         Assert.Null(store.Start("one too many"));
+    }
+
+    /// <summary>A pretend LLM for Agent Framework: gives back the replies we wrote, in order.</summary>
+    private sealed class ScriptedChatClient : IChatClient
+    {
+        private readonly Queue<ChatMessage> _replies;
+
+        public ScriptedChatClient(params ChatMessage[] replies)
+        {
+            _replies = new Queue<ChatMessage>(replies);
+        }
+
+        public Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult(new ChatResponse(_replies.Dequeue()));
+        }
+
+        public IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default)
+        {
+            throw new NotSupportedException();
+        }
+
+        public object? GetService(Type serviceType, object? serviceKey = null)
+        {
+            return null;
+        }
+
+        public void Dispose()
+        {
+        }
+    }
+
+    /// <summary>The LLM asks the calculator for 150 * 0.62 (0.62 is invented), then answers "$93".</summary>
+    private static ChatMessage[] InventsARate(string callId)
+    {
+        var arguments = new Dictionary<string, object?>();
+        arguments["expression"] = "150*0.62";
+
+        var callCalculator = new ChatMessage(ChatRole.Assistant, [new FunctionCallContent(callId, "calculate", arguments)]);
+        var answer = new ChatMessage(ChatRole.Assistant, "The cost for 150 km is $93.");
+
+        return [callCalculator, answer];
+    }
+
+    /// <summary>One request to /agents/framework: a fresh diary and budget, the shared session store.</summary>
+    private static Task<AgentResult> AskFrameworkAsync(AgentSessionStore sessions, string question, ChatMessage[] replies)
+    {
+        var setup = new Setup(_ => DocumentSearchPlugin.NothingFound, 10);
+        var chat = new AgentChatClient(new ScriptedChatClient(replies), setup.Run);
+        var service = new AgentFrameworkService(chat, setup.Tools, setup.Run, sessions);
+
+        return service.AskAsync(question, "other", Ct);
+    }
+
+    [Fact]
+    public async Task Framework_BlockedNumberStaysBlockedOnTheNextTurn()
+    {
+        // The bug from 7.9: turn 1 blocked the invented 0.62, but the saved session held our own
+        // error message ("Error: 0.62 is in neither..."), so turn 2 treated 0.62 as known and said "$93".
+        var sessions = new AgentSessionStore();
+        const string question = "How much is that for 150 km?";
+
+        var first = await AskFrameworkAsync(sessions, question, InventsARate("call-1"));
+        var second = await AskFrameworkAsync(sessions, question, InventsARate("call-2"));
+
+        Assert.Equal(PromptTemplates.NotFoundAnswer, first.Answer);
+        Assert.Equal(PromptTemplates.NotFoundAnswer, second.Answer);
+        Assert.Contains(second.Steps, s => s.Kind == "tool" && s.Result!.StartsWith("Error: 0.62"));
+    }
+
+    [Fact]
+    public void Framework_NextTurnTrustsOnlyCheckedFacts()
+    {
+        var known = AgentFrameworkService.NextKnown(
+            "",
+            "What is the mileage rate?",
+            "Mileage is reimbursed at INR 12 per kilometre.",
+            "Mileage is INR 12 per kilometre.");
+
+        Assert.Contains("INR 12", known);
+
+        // A blocked answer ("not found") adds nothing; the question is kept.
+        var next = AgentFrameworkService.NextKnown(known, "How much is that for 150 km?", "", PromptTemplates.NotFoundAnswer);
+
+        Assert.Contains("150 km", next);
+        Assert.DoesNotContain(PromptTemplates.NotFoundAnswer, next);
     }
 }

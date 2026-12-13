@@ -133,18 +133,205 @@ Content-Type: application/json
     { "role": "tool", "content": "4837 * 2913 = 14090181" }
   ]
 }
-### 7.5 Memory is just text in the prompt
-    ###{ "role": "user", "content": "About the user: \nRecent messages:\n(none)\n\nQuestion: Which team am I in?" }
-    ###{ "role": "user", "content": "About the user: \nRecent messages:\n(none)\n\nQuestion: Which team am I in?" }
-###
+### 7.5 Warm-up: load the model first (run this once, wait for the reply, then run Call A and Call B)
+POST http://localhost:11434/api/generate
+Content-Type: application/json
+
+{ "model": "llama3.2:3b", "keep_alive": "30m" }
+
+### 7.5 Call A: NO memory -> it doesn't know (or invents an answer)
 POST http://localhost:11434/api/chat
 Content-Type: application/json
 
 {
   "model": "llama3.2:3b",
   "stream": false,
+  "keep_alive": "30m",
+  "messages": [
+    { "role": "user", "content": "What team am I in?" }
+  ]
+}
+
+### 7.5 Call B: WE act as the memory (pasted into the prompt) -> "Finance"
+POST http://localhost:11434/api/chat
+Content-Type: application/json
+
+{
+  "model": "llama3.2:3b",
+  "stream": false,
+  "keep_alive": "30m",
   "messages": [
     { "role": "system", "content": "Answer using ONLY the memory below. If it is not there, say \"I don't know that yet.\"" },
-    { "role": "user", "content": "About the user: User's name is Ravi; User works in the Finance team\nRecent messages:\n(none)\n\nQuestion: Which team am I in?" }
+    { "role": "user", "content": "About the user: User's name is Ravi; User works in the Finance team\nRecent messages:\n(none)\n\nQuestion: What team am I in?" }
+  ]
+}
+
+### 7.6 Call A: the agent makes its OWN checklist from a goal
+POST http://localhost:11434/api/chat
+Content-Type: application/json
+
+{
+  "model": "llama3.2:3b",
+  "stream": false,
+  "keep_alive": "30m",
+  "format": "json",
+  "messages": [
+    { "role": "system", "content": "Break the goal into 2 to 4 separate questions that company policy documents can answer.\nReply with JSON only: {\"tasks\": [\"<short question>\"]}" },
+    { "role": "user", "content": "Goal: Prepare me for an international business trip" }
+  ]
+}
+
+### 7.6 Call B: REVIEW - the agent checks its own work: "is anything missing?"
+POST http://localhost:11434/api/chat
+Content-Type: application/json
+
+{
+  "model": "llama3.2:3b",
+  "stream": false,
+  "keep_alive": "30m",
+  "format": "json",
+  "messages": [
+    { "role": "system", "content": "Review the work. List at most 1 question that is still needed for the goal. Return an empty list when the goal is covered. Never repeat a finished task.\nReply with JSON only: {\"tasks\": [\"<short question>\"]}" },
+    { "role": "user", "content": "Goal: Prepare me for an international business trip\n\nFinished:\n- What is the daily meal allowance abroad?\n  Up to 60 USD per day.\n- Which flight class can I book?\n  Economy for flights under 6 hours." }
+  ]
+}
+
+### 7.7 Call A: ROUTE - company question or general knowledge? (try both questions)
+POST http://localhost:11434/api/chat
+Content-Type: application/json
+
+{
+  "model": "llama3.2:3b",
+  "stream": false,
+  "keep_alive": "30m",
+  "format": "json",
+  "messages": [
+    { "role": "system", "content": "Decide who answers the question.\n- \"company\": work rules, leave, pay, dress code, expenses, business trips, work devices, security, remote work, office\n- \"general\": public knowledge or private life, unrelated to the company\nIf unsure choose \"company\". Reply with JSON only: {\"type\": \"company\" or \"general\"}" },
+    { "role": "user", "content": "Question: How many leave days do I get?" }
+  ]
+}
+
+### 7.7 Call B: GRADE - do these passages answer the question? (must quote its proof)
+POST http://localhost:11434/api/chat
+Content-Type: application/json
+
+{
+  "model": "llama3.2:3b",
+  "stream": false,
+  "keep_alive": "30m",
+  "format": "json",
+  "messages": [
+    { "role": "system", "content": "Check whether the passages contain information that answers the question. Read EVERY sentence.\nFirst copy the one sentence that answers it, word for word (or write \"none\"), then decide.\nA passage about a different topic is not relevant, even if it shares some words.\nReply with JSON only: {\"evidence\": \"<copied sentence or none>\", \"relevant\": true or false}" },
+    { "role": "user", "content": "Question: Is 2FA required?\n\nPassages:\n[1] Passwords must be at least 14 characters long and must not reuse any of the last 10 passwords. Multi-factor authentication is mandatory for email, the VPN and all cloud applications. Employees must never share their password with anyone." }
+  ]
+}
+
+### 7.7 Call C: REWRITE - reword the search using the document's own words
+POST http://localhost:11434/api/chat
+Content-Type: application/json
+
+{
+  "model": "llama3.2:3b",
+  "stream": false,
+  "keep_alive": "30m",
+  "format": "json",
+  "messages": [
+    { "role": "system", "content": "Reword the search query using words a company policy document would use, at most 10 words.\nKeep the same topic. Spell out abbreviations.\nReply with JSON only: {\"query\": \"<new query>\"}" },
+    { "role": "user", "content": "Question: Is 2FA required?\nAlready tried without success: Is 2FA required?" }
+  ]
+}
+
+### 7.8 Call A: SUPERVISOR - split the question and give each part to a specialist
+POST http://localhost:11434/api/chat
+Content-Type: application/json
+
+{
+  "model": "llama3.2:3b",
+  "stream": false,
+  "keep_alive": "30m",
+  "format": "json",
+  "messages": [
+    { "role": "system", "content": "You are a supervisor. Give each part of the question to the right specialist:\n- hr: HR specialist (leave, attendance, working hours, remote work, joining, conduct, benefits)\n- it: IT security specialist (passwords, MFA, devices, USB, lost laptop, incidents)\n- travel: Travel and expense specialist (trips, hotels, flights, mileage, meals, receipts)\nOne task per part. Use ONE specialist when the question has one part.\nDo not add parts that were not asked. Keep the user's own words.\nReply with JSON only: {\"tasks\": [{\"agent\": \"hr|it|travel\", \"question\": \"<that part of the question>\"}]}" },
+    { "role": "user", "content": "Question: What is the minimum password length, and how early must I request an international trip?" }
+  ]
+}
+
+### 7.8 Call B: CRITIC - does the merged draft match the reports? (this draft adds a made-up fact)
+POST http://localhost:11434/api/chat
+Content-Type: application/json
+
+{
+  "model": "llama3.2:3b",
+  "stream": false,
+  "keep_alive": "30m",
+  "format": "json",
+  "messages": [
+    { "role": "system", "content": "You are a critic. Compare the draft with the reports. Approve it unless it adds something the reports do not say or leaves out a report. First describe the problem (or \"none\"), then decide.\nReply with JSON only: {\"problem\": \"<problem or none>\", \"approved\": true or false}" },
+    { "role": "user", "content": "Question: What is the minimum password length, and how early must I request an international trip?\n\nReports:\nFrom the it specialist:\nPasswords must be at least 14 characters long.\n\nFrom the travel specialist:\nInternational travel must be requested at least 14 days before departure.\n\nDraft:\nPasswords must be at least 14 characters long and must be changed every 90 days. International travel must be requested at least 14 days before departure." }
+  ]
+}
+
+### 7.8 Call C: BETTER CRITIC - check claim by claim (catches the made-up "90 days")
+POST http://localhost:11434/api/chat
+Content-Type: application/json
+
+{
+  "model": "llama3.2:3b",
+  "stream": false,
+  "keep_alive": "30m",
+  "format": "json",
+  "options": { "temperature": 0 },
+  "messages": [
+    { "role": "system", "content": "You are a strict fact checker. Split the draft into short claims. For EACH claim, say whether the reports state it. A claim is supported only if the reports say it; otherwise it is unsupported. Approve only when every claim is supported.\nReply with JSON only: {\"claims\": [{\"claim\": \"<claim>\", \"inReports\": true or false}], \"approved\": true or false}" },
+    { "role": "user", "content": "Reports:\nFrom the it specialist:\nPasswords must be at least 14 characters long.\n\nFrom the travel specialist:\nInternational travel must be requested at least 14 days before departure.\n\nDraft:\nPasswords must be at least 14 characters long and must be changed every 90 days. International travel must be requested at least 14 days before departure." }
+  ]
+}
+
+### 7.9 Call A: NO SESSION - a follow-up question with no history (the LLM can't know what "that" is)
+POST http://localhost:11434/api/chat
+Content-Type: application/json
+
+{
+  "model": "llama3.2:3b",
+  "stream": false,
+  "keep_alive": "30m",
+  "options": { "temperature": 0 },
+  "messages": [
+    { "role": "system", "content": "You are the company's policy assistant. Answer only from what you were told in this conversation. If you don't know, say \"I could not find this information.\"" },
+    { "role": "user", "content": "How much is that for 150 km?" }
+  ]
+}
+
+### 7.9 Call B: WITH SESSION - the same follow-up, but the earlier turn is sent too (this is what a session does)
+POST http://localhost:11434/api/chat
+Content-Type: application/json
+
+{
+  "model": "llama3.2:3b",
+  "stream": false,
+  "keep_alive": "30m",
+  "options": { "temperature": 0 },
+  "messages": [
+    { "role": "system", "content": "You are the company's policy assistant. Answer only from what you were told in this conversation. If you don't know, say \"I could not find this information.\"" },
+    { "role": "user", "content": "What is the mileage rate if I drive my own car for work?" },
+    { "role": "assistant", "content": "Mileage is reimbursed at INR 12 per kilometre. [1]" },
+    { "role": "user", "content": "How much is that for 150 km?" }
+  ]
+}
+
+### 7.9 Call C: WITH SESSION + a clearer rule - "you may calculate with numbers from this conversation"
+POST http://localhost:11434/api/chat
+Content-Type: application/json
+
+{
+  "model": "llama3.2:3b",
+  "stream": false,
+  "keep_alive": "30m",
+  "options": { "temperature": 0 },
+  "messages": [
+    { "role": "system", "content": "You are the company's policy assistant. Use only the facts given earlier in this conversation. You MAY do arithmetic with those facts. If the facts are missing, say \"I could not find this information.\"" },
+    { "role": "user", "content": "What is the mileage rate if I drive my own car for work?" },
+    { "role": "assistant", "content": "Mileage is reimbursed at INR 12 per kilometre. [1]" },
+    { "role": "user", "content": "How much is that for 150 km?" }
   ]
 }

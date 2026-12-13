@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using DocumentRAG.Models.Options;
 using DocumentRAG.Services.SemanticKernel;
 using Microsoft.Extensions.Options;
@@ -98,11 +99,24 @@ public class AgenticRagAgent
             if (relevant)
             {
                 // ---- 3. ANSWER, then CHECK the answer ----
+                // Keep the grader's verified proof now (the next search would reset it).
+                var proof = _grader.LastProof;
+
                 var answer = await _writer.WriteAsync(question, passages, ct);
 
                 if (answer != PromptTemplates.NotFoundAnswer)
                 {
                     answer = await CheckAsync(answer, passages, ct);
+                }
+
+                // ---- 4. QUOTE FALLBACK ----
+                // The written answer was blocked (or the writer gave up), but the grader
+                // already found a sentence that is real AND about the question.
+                // Saying "not found" would be wrong, so answer with that exact sentence.
+                if (answer == PromptTemplates.NotFoundAnswer && proof != null)
+                {
+                    answer = QuoteAnswer(proof, passages);
+                    _run.Step("quote fallback", "Written answer was blocked; answering with the verified sentence instead", answer);
                 }
 
                 return _run.Finish(Topic, answer, new { tried });
@@ -175,6 +189,63 @@ public class AgenticRagAgent
         _run.Step("check answer", "NOT supported, blocked", answer);
         return PromptTemplates.NotFoundAnswer;
     }
+
+    /// <summary>
+    /// The proof sentence plus the number of the passage it came from, e.g.
+    /// "Multi-factor authentication is mandatory for email, the VPN and all cloud applications. [3]".
+    /// Passages look like: "[3] (File.pdf)" on one line, then the text.
+    /// </summary>
+    internal static string QuoteAnswer(string proof, string passages)
+    {
+        var sentence = proof.Trim();
+
+        if (!sentence.EndsWith(".") && !sentence.EndsWith("!") && !sentence.EndsWith("?"))
+        {
+            sentence = sentence + ".";
+        }
+
+        var citation = "";
+        var currentNumber = "";
+        var currentText = new List<string>();
+        var lines = passages.Split('\n');
+
+        foreach (var rawLine in lines)
+        {
+            var line = rawLine.Trim();
+            var header = PassageHeader.Match(line);
+
+            if (header.Success)
+            {
+                // A new passage starts: was the proof in the one before?
+                if (citation.Length == 0 && currentNumber.Length > 0 && PassageGrader.IsQuoteFrom(proof, string.Join(" ", currentText)))
+                {
+                    citation = currentNumber;
+                }
+
+                currentNumber = header.Groups[1].Value;
+                currentText.Clear();
+            }
+            else
+            {
+                currentText.Add(line);
+            }
+        }
+
+        // The last passage.
+        if (citation.Length == 0 && currentNumber.Length > 0 && PassageGrader.IsQuoteFrom(proof, string.Join(" ", currentText)))
+        {
+            citation = currentNumber;
+        }
+
+        if (citation.Length == 0)
+        {
+            return sentence;
+        }
+
+        return $"{sentence} [{citation}]";
+    }
+
+    private static readonly Regex PassageHeader = new Regex(@"^\[(\d+)\] \(.+\)$");
 
     private static bool AlreadyTried(List<string> tried, string query)
     {
