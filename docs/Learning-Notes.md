@@ -9,7 +9,9 @@ One hour a day. One idea at a time. Read this before each session.
 **Rule: learn AI concepts in C# first, then learn Python by re-reading those same concepts in Python.**
 
 - [x] **Foundations (Lessons 1–7)** in C#: LLM → prompts → HTTP → embeddings → RAG → tools → agents (ReAct).
-- [ ] **Now, about 2 weeks: finish Stage 7 in C#**: planning (7.3) → tool calling + approval (7.4) → memory (7.5) → autonomous workflows (7.6) → agentic RAG (7.7) → multi-agent (7.8) → Microsoft Agent Framework (7.9).
+- [x] **Finish Stage 7 in C#**: planning (7.3) → tool calling + approval (7.4) → memory (7.5) → autonomous workflows (7.6) → agentic RAG (7.7) → multi-agent (7.8) → Microsoft Agent Framework (7.9) → a real agent: the file assistant (7.10). Done 2026-12-14.
+- [x] **Join it into a product**: the router (one front door), Employee/Admin/Developer windows, chat history.
+- [ ] **Lock it in (2–3 sessions)**: click through the app, revise Part 3, write a README on how to start everything.
 - [ ] **Then, 2–3 weeks: Python basics only**: variables, lists, dicts, functions, classes, `pip`, virtual environments (`venv`). For a C# developer this is easy: Python is like C# without the types and braces.
 - [ ] **Then: the same ideas, now in Python.** Read `langgraph-service` on branch `feature/langchain-langgraph`. It's the same RAG and agents, written with LangChain and LangGraph. Goal: "oh, I know this, it's just in Python."
 - [ ] **Later:** FastAPI (start with my `CrossEncoderService`, a tiny first example), then Hugging Face models.
@@ -1498,6 +1500,109 @@ I read the code and noticed it myself. **True:**
 - Agent + memory: `AgentFrameworkService.cs` 109 (agent created), 122/132 (session loaded / new), **142 (`RunAsync`, everything happens inside)**, `AgentChatClient.cs` 26 (MAF calls the LLM) and 94 (MAF runs a tool), then 162 (session saved).
 - Workflow: 203 (C# search), 224 (team connected), 251 (Writer/Editor writing), 289 (our guard).
 
+### Product step 1: the router (one front door for every question)
+
+#### P1.1 The problem
+Lessons 7.1–7.9 gave me **one endpoint per agent** (`/agents/rag`, `/agents/team`…). A real employee won't pick "agentic RAG" or "multi-agent team". They just type a question. **Something must decide which agent answers.**
+
+#### P1.2 The idea: a hospital reception desk
+The receptionist doesn't treat anyone. They read the problem and send you to the right department. The **router** is that receptionist: it reads the message, picks the agent, and explains why.
+
+#### P1.3 How it decides (`Services/Agents/ChatRouter.cs`)
+**Step 0, a follow-up?** If the message is short and points back ("How much is **that** for 150 km?"), the router first asks the LLM to rewrite it into a full question using the last answer (`MakeStandaloneAsync`, line 326). **This is the router's only LLM call.**
+
+Then the rules, **top to bottom; the first one that matches wins** (`Decide`, line 189):
+1. **About the user?** ("remember", "I am") → memory agent (7.5)
+2. **About files?** (a file action + a file word, or a file name) → file assistant (7.10)
+3. **Wants an action?** ("submit", "book", and not a question) → tool calling + approval (7.4)
+4. **A big goal?** ("prepare me", "checklist") → autonomous workflow (7.6), runs in the background
+5. **Several questions in one?** ("…, and how…") → multi-agent team (7.8)
+6. **Only maths?** ("17 * 23") → simple agent (7.1)
+7. **Maths on a policy number?** ("how much… 150 km") → Agent Framework, search + calculator (7.9)
+8. **Anything else** → agentic RAG (7.7)
+
+- `AskAsync` (line 239) decides, then runs the agent (`RunAgentAsync`, line 296), then remembers the turn for the next follow-up (line 290).
+- Endpoints: `POST /agents/ask` (decide + run), `POST /agents/route` (decide only, instant, used for the live preview), `GET /agents/routes` (the list of agents).
+
+#### P1.4 Why rules and not an LLM?
+- **Free and instant**: no extra minute of waiting before the real work starts.
+- **Explainable**: I can always show *why* (the "Why this agent?" list with ✓ and ✗).
+- **Testable**: `Router_PicksTheRightAgent` has one example of each kind.
+- The LLM is still used where rules can't work: rewriting follow-ups, and inside agentic RAG ("company question or general?").
+- **Real products do the same: cheap rules first, an LLM only when needed.**
+
+#### P1.5 Rules can be too greedy
+My first file rule caught any message with "photos", so *"Can I post photos of the office?"* (a policy question) would have gone to the file assistant. Fix: it now needs **a file action** ("how many", "find", "move"…) **and a file word** ("files", "folder", "videos"…), or a file name like `resume.pdf`. **Lesson: test the rules with questions that should NOT match, too.**
+
+### Product step 2: three windows for three kinds of people
+
+#### P2.1 The idea
+Different people need different screens, even for the same chat:
+
+| Who | Address | Sees |
+|---|---|---|
+| **Employee** | `http://localhost:4200/` | Just ask and get an answer with sources. The router decides everything. |
+| **Admin** | `/admin` | Upload, remove, or "start fresh" with the company documents |
+| **Developer** | `/dev` (+ Approvals, How it decides) | Which agent ran, why, every step, LLM calls; can force an agent |
+
+#### P2.2 How it's built (Angular, folder `ui/`)
+- **One chat page, used twice.** The route passes a flag (`data: { devMode: true }` in `app.routes.ts`) into `@Input() devMode` (`chat-page.component.ts` line 23). The template wraps developer-only parts in `@if (devMode) { … }`.
+- The employee window **always sends `mode: "auto"`**.
+- `proxy.conf.json` sends `/agents` and `/documents` calls to the .NET app (https://localhost:7145), so no CORS setup is needed.
+
+#### P2.3 The UI decides what people SEE; the server decides what they CAN DO
+Hiding the dropdown isn't security: anyone can send `"mode": "team"` with Postman. So `AgentsController.cs` (line 220) refuses a hand-picked agent unless the app runs in Development (403). **The same rule will apply to login later.**
+
+#### P2.4 Admin: the company documents
+- New endpoints in `DocumentsController.cs`: `GET /documents` (list, line 298), `DELETE /documents/{id}` (remove one, line 305), `DELETE /documents?confirm=DELETE-ALL` (remove all, line 321).
+- Uploading a file with the **same name** replaces the old version (this already existed).
+- **"Start fresh" is protected twice:** I must type `DELETE` in the page, AND the server refuses without `?confirm=DELETE-ALL`. One stray click can't wipe everything.
+- After any removal, cached answers are cleared, so the assistant can't keep quoting a deleted policy.
+- Only the **contents** are deleted, never the Qdrant collection itself (the app expects it to exist).
+
+#### P2.5 Chat history: why my chat disappeared
+- **Problem:** the messages lived **inside the page component**. Angular destroys a page when you navigate away, and everything inside it goes too. (Same lesson as 7.5: temporary storage forgets.)
+- **Fix:** a service, `ChatStoreService` (`chat/chat-store.service.ts`), owns the chats. A service (`providedIn: 'root'`) is created once and lives as long as the app is open. The page only **shows** the chats.
+  - `send` (line 130): the answer lands in the store even if I left the page.
+  - `localStorage.setItem` (line 178): saved in the browser, so the chat survives a refresh and closing the browser.
+  - `load` (line 198): on start, a question that was waiting during a refresh is marked "please ask again", and background jobs resume polling.
+- **History sidebar:** New chat, a list of past chats (last 20), delete. Employee and Developer histories are separate.
+- **Each chat's id is also the session id**, so follow-ups work per chat.
+- ⚠️ **Limit:** the history is per browser. A real product saves it on the server, per logged-in user.
+
+### Lesson 7.10: a real agent doing real work (the file assistant)
+
+#### 7.10.1 The idea
+Everything so far answered questions. This agent **does things on my computer**: counts files, finds a file's exact path, and moves files. **It's every lesson in one feature:** tools (6), the agent loop via Microsoft Agent Framework (7.9), human approval (7.4), the number guard, and the router.
+
+#### 7.10.2 What I can ask
+- "How many images are in my Downloads folder?" → `count_files`
+- "Where is my resume.pdf?" → `find_files` (exact full path, size, date)
+- "What is in my Desktop folder?" → `folder_summary` (counts by type, total size, 5 largest)
+- "Move the images from Downloads to Pictures" → `propose_move`. **Only a plan: nothing moves until a person approves it** in Developer → Approvals.
+
+#### 7.10.3 The code
+- `Services/Agents/FileTools.cs`, the tools in plain C#: `CountFiles` (line 194), `FindFiles` (240), `FolderSummary` (288), `ProposeMove` (347).
+- `Services/Agents/FileAgent.cs`: Microsoft Agent Framework runs the loop (`RunAsync`, line 96), then our number guard checks the answer (line 107). `TracedFunction` writes every tool call in the diary and keeps its result as evidence.
+- **Approval runs the move:** `AgentsController.cs` line 85 calls `FileMoveStore.Execute` (`FileTools.cs` line 44) only when a person approves. Reject = the plan is forgotten.
+
+#### 7.10.4 Safety lives in C#, not in the prompt ⭐
+1. **Only 5 folders** (`FileAgent:Roots` in appsettings.json): Downloads, Pictures, Videos, Documents, Desktop. `Resolve` (line 429) refuses everything else, including tricks like `Downloads\..\..` (`GetFullPath` removes the `..` before the check).
+2. **No delete tool at all.** The agent can't delete even if tricked.
+3. **A move needs a person's approval**, and a plan runs **only once** (`TryRemove`).
+4. **Never overwrites:** `FreeName` (line 93) turns `beach.jpg` into `beach (1).jpg`.
+5. **Top-level files only.** Subfolders are never moved (too easy to regret).
+6. **Limits:** scans at most 20,000 files, moves at most 200 at once.
+
+**Why in C#?** A prompt is a *request* to the LLM; C# is a *rule*. If the LLM is confused or tricked, the C# rules still hold.
+
+#### 7.10.5 Tests that touch real files
+They create a **temporary folder** with a few files and check: counting by type; finding the exact path; refusing `C:\Windows`, `Downloads\..\..` and unknown folders; a move happens **only after approval**, never overwrites, and can't run twice. Then they delete the temporary folder.
+
+#### 7.10.6 Limits to remember
+- A planned move waits **in memory**: restarting the app before approving loses it (ask again).
+- The folders are fixed in settings. A real product would let each user choose, after logging in.
+
 ---
 
 ## Part 3: Quick revision (read before sleep)
@@ -1526,6 +1631,12 @@ I read the code and noticed it myself. **True:**
 
 15. Microsoft Agent Framework (7.9): a ready-made kit = agent (`RunAsync` runs the tool loop) + session (the old chat sent again; memory is NOT in the LLM) + workflows (agents in a line or team). It does the work but doesn't check the truth. Our guards stay. Memory remembers mistakes too, so trust only checked facts.
 
+16. Router (product step 1): ONE endpoint (`/agents/ask`) for every question. Follow-up? → the LLM rewrites it into a full question first. Then plain C# rules, top to bottom, FIRST MATCH WINS: user → memory, files → file assistant, action → approval, big goal → background, two questions → team, only maths → simple, maths on a policy → framework, else → agentic RAG. Rules = free, instant, explainable, testable. Test rules with questions that should NOT match too.
+
+17. Three windows (product step 2): Employee (just ask), Admin (documents), Developer (inside view). One page used twice via `devMode`. The UI decides what people SEE; the server decides what they CAN DO. Chats live in a service + localStorage, because a page component is destroyed when you leave it.
+
+18. File assistant (7.10): a real agent on my real files: count, find the exact path, summarise, move. Moves are only PLANS until a person approves. Safety in C#: 5 allowed folders, no delete tool, no overwrite, run once. A prompt is a request; C# is a rule.
+
 ## Part 4: Open questions for later
 
 - Lesson 7.9: run the breakpoint tours (7.9.5) when fresh; quick-check questions not answered yet.
@@ -1534,3 +1645,71 @@ I read the code and noticed it myself. **True:**
 
 - Lesson 5: look again at line 93 → `messages` → the user message, and see "Sources… Question…" with my own eyes.
 - Lesson 6: run Round 3 by hand in `ollama-test.http` (it was blocked by the GPU memory error).
+
+---
+
+## Part 5: Python learning plan (half C# code, half Python)
+
+**Started 2026-12-15.** Each day has two halves, and **both halves study the SAME topic**:
+- **Half 1, our C# code:** read the lesson in these notes → open the code at the line numbers → one breakpoint, one request → write 3 lines: **what** it does, **how**, **why**.
+- **Half 2, Python:** learn only the Python that today's topic needs → write the **same small idea** in Python.
+
+**Why the same topic:** the Python half becomes "the thing I just read in C#, in a new language". The idea is already clear, so I only fight the syntax.
+
+### Rules
+1. **One topic per day.** No rushing.
+2. **Write it down** here after each day (what I learned + what confused me).
+3. **No new features for now** (job assistant, MCP, login wait until this is solid).
+
+### Python setup (day 1, once)
+- Install Python 3.12 from python.org (tick **"Add python.exe to PATH"**).
+- In a new folder, e.g. `C:\Agentic AI\python-learning`:
+  - `python -m venv .venv`: a private box for this project's packages (like a project's own NuGet folder)
+  - `.venv\Scripts\activate`: switch into it (PowerShell: `.venv\Scripts\Activate.ps1`)
+  - `pip install requests`: like `dotnet add package`
+- VS Code: install the **Python** extension, then choose the `.venv` interpreter.
+
+### C# → Python cheat sheet
+| C# | Python |
+|---|---|
+| `var name = "Ashok";` | `name = "Ashok"` (no `var`, no `;`) |
+| `{ ... }` blocks | indentation (4 spaces) + `:` at the end of `if`, `for`, `def` |
+| `List<string>` | `list`: `["a", "b"]` |
+| `Dictionary<string, int>` | `dict`: `{"a": 1}` |
+| `foreach (var x in items)` | `for x in items:` |
+| `public int Add(int a, int b)` | `def add(a: int, b: int) -> int:` |
+| `class Person { ... }` + constructor | `class Person:` + `def __init__(self, ...):` |
+| `this.name` | `self.name` |
+| `null` / `true` | `None` / `True` |
+| `$"Hi {name}"` | `f"Hi {name}"` |
+| `using System.Text.Json;` | `import json` |
+| NuGet / `dotnet add package` | pip / `pip install` |
+| `HttpClient.PostAsJsonAsync` | `requests.post(url, json=...)` |
+| `try { } catch (Exception ex) { }` | `try: ... except Exception as ex: ...` |
+
+### The 2-week plan
+| Day | Half 1: our C# code | Half 2: Python | Done |
+|---|---|---|---|
+| 1 | Lesson 3: calling the LLM (`OllamaChatService`) | Setup, `venv`, variables, `print`, `if` | [ ] |
+| 2 | Lesson 3 again, with a breakpoint | Functions; `requests.post` to Ollama → **my first Python LLM call** | [ ] |
+| 3 | Lesson 4: embeddings | Lists and dicts; get an embedding from Ollama (`/api/embed`) | [ ] |
+| 4 | Lesson 4: cosine similarity | Write `cosine(a, b)` in Python (a `for` loop, then `zip`) | [ ] |
+| 5 | Lesson 5: RAG | A tiny RAG: 3 sentences → find the closest → ask the LLM | [ ] |
+| 6 | Lesson 6: tools | Classes; a `calculate` "tool" + a dict of tools | [ ] |
+| 7 | Revise the week (Part 3) | Revise my Python files | [ ] |
+| 8–9 | Lesson 7: the ReAct loop | A `while` loop agent in Python (think → act → observe) | [ ] |
+| 10–11 | 7.7 agentic RAG | Read the LangGraph version (branch `feature/langchain-langgraph`) | [ ] |
+| 12–13 | The router + 7.10 file assistant | Count files with `pathlib` (`Path("...").rglob("*.jpg")`) | [ ] |
+| 14 | Revise everything | Revise everything | [ ] |
+
+### After the 2 weeks (pick calmly, one at a time)
+- **FastAPI:** read my own `CrossEncoderService` (Python), the tiny web API this project already uses.
+- **Evaluation:** a list of test questions with right answers, scored automatically after every change.
+- **MCP:** tools as a standard "socket" (it sits right after Lesson 6, tools).
+- Streaming answers, security (API keys, prompt injection), Docker Compose.
+- Later projects: the job match assistant (match + tailor, I click Apply myself), login/JWT, multi-tenant.
+
+### My Python diary
+*(After each day: the date, what I learned, what confused me, and the C# idea it matched.)*
+
+- 

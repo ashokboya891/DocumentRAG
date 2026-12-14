@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Text;
 using Microsoft.Extensions.AI;
@@ -208,6 +208,7 @@ public class FileTools
             return $"Error: the folder {path} does not exist.";
         }
 
+        kind = NormalizeKind(kind);
         var kindError = CheckKind(kind);
 
         if (kindError != null)
@@ -226,14 +227,14 @@ public class FileTools
 
         var where = includeSubfolders ? "including subfolders" : "not counting subfolders";
         var what = kind.Equals("all", StringComparison.OrdinalIgnoreCase) ? "files" : $"{kind.ToLowerInvariant()} files";
-        var result = $"{path} ({where}): {count} {what}.";
-
+        // Hit the safety limit: lead with it, so the limit is never reported as the real number.
         if (scanned >= _options.MaxScan)
         {
-            result += $" (Stopped after {_options.MaxScan} files: the real number may be higher.)";
+            return $"{path} ({where}): too many files to count. I stopped after {_options.MaxScan} files " +
+                   $"and found AT LEAST {count} {what} among them; the real number is higher.";
         }
 
-        return result;
+        return $"{path} ({where}): {count} {what}.";
     }
 
     [Description("Finds files whose name contains some text, in all allowed folders. Returns their exact full paths.")]
@@ -246,6 +247,7 @@ public class FileTools
             return "Error: say which file name to look for.";
         }
 
+        kind = NormalizeKind(kind);
         var kindError = CheckKind(kind);
 
         if (kindError != null)
@@ -305,7 +307,7 @@ public class FileTools
         var files = 0;
         var largest = new List<FileInfo>();
 
-        Scan(path, true, file =>
+        var scanned = Scan(path, true, file =>
         {
             files++;
             total += file.Length;
@@ -322,8 +324,19 @@ public class FileTools
             }
         });
 
+        // Hit the safety limit: say so clearly, or the limit gets reported as the real number.
+        var stoppedEarly = scanned >= _options.MaxScan;
         var text = new StringBuilder();
-        text.AppendLine($"{path}: {files} files, {Size(total)} in total.");
+
+        if (stoppedEarly)
+        {
+            text.AppendLine($"{path}: MORE than {_options.MaxScan} files, too many to count. " +
+                            $"I stopped after {_options.MaxScan} files; the counts below are only for those.");
+        }
+        else
+        {
+            text.AppendLine($"{path}: {files} files, {Size(total)} in total.");
+        }
 
         foreach (var count in counts)
         {
@@ -332,7 +345,7 @@ public class FileTools
 
         if (largest.Count > 0)
         {
-            text.AppendLine("Largest:");
+            text.AppendLine(stoppedEarly ? "Largest among the files looked at:" : "Largest:");
 
             foreach (var file in largest)
             {
@@ -374,6 +387,7 @@ public class FileTools
             return "Error: the source and the destination are the same folder.";
         }
 
+        kind = NormalizeKind(kind);
         var kindError = CheckKind(kind);
 
         if (kindError != null)
@@ -507,6 +521,42 @@ public class FileTools
 
         return scanned;
     }
+
+    /// <summary>
+    /// The LLM copies the user's own words: "photos", "pics", "movies", "pdfs"…
+    /// Map them to the kinds the tools know, instead of failing (and the LLM then saying "0").
+    /// </summary>
+    internal static string NormalizeKind(string? kind)
+    {
+        var word = (kind ?? "").Trim().ToLowerInvariant();
+
+        if (word.Length == 0 || word == "any" || word == "everything" || word == "file" || word == "files")
+        {
+            return "all";
+        }
+
+        foreach (var synonym in KindSynonyms)
+        {
+            foreach (var alias in synonym.Value)
+            {
+                if (word == alias)
+                {
+                    return synonym.Key;
+                }
+            }
+        }
+
+        return word;
+    }
+
+    private static readonly Dictionary<string, string[]> KindSynonyms = new Dictionary<string, string[]>
+    {
+        ["images"] = new[] { "image", "photo", "photos", "picture", "pictures", "pic", "pics", "jpg", "jpeg", "png", "screenshots", "wallpapers" },
+        ["videos"] = new[] { "video", "movie", "movies", "film", "films", "clip", "clips", "mp4", "mkv", "episodes" },
+        ["documents"] = new[] { "document", "docs", "doc", "pdf", "pdfs", "word", "excel", "spreadsheets", "text" },
+        ["audio"] = new[] { "song", "songs", "music", "mp3", "mp3s", "recordings" },
+        ["archives"] = new[] { "archive", "zip", "zips", "rar", "compressed" }
+    };
 
     private static string? CheckKind(string kind)
     {

@@ -188,6 +188,28 @@ export class ChatPageComponent implements OnInit, OnDestroy {
     return status;
   }
 
+  /**
+   * True only when the agent really PROPOSED an action (a file move or a request) that waits for approval,
+   * not for every answer of the file or tools agent.
+   */
+  proposedAction(message: ChatMessage): boolean {
+    const steps = message.reply?.result?.steps ?? [];
+
+    for (const step of steps) {
+      const result = step.result ?? '';
+
+      // The exact words the tools use when they create an approval request.
+      const plannedMove = step.detail.startsWith('propose_move') && result.startsWith('Planned:');
+      const waitingRequest = step.detail.startsWith('submit_request') && result.includes('WAITING FOR HUMAN APPROVAL');
+
+      if (step.kind === 'tool' && (plannedMove || waitingRequest)) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
   errorText(message: ChatMessage): string {
     if (this.devMode) {
       return message.error ?? '';

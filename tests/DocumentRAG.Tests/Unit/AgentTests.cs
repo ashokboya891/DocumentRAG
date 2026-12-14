@@ -605,6 +605,38 @@ public class AgentTests
     }
 
     [Fact]
+    public void Files_SaysClearlyWhenTheSafetyLimitStoppedTheCount()
+    {
+        using var t = new TempFolders();
+        var options = new FileAgentOptions { MaxScan = 2 };
+        options.Roots["Downloads"] = Path.Combine(t.Root, "Downloads");
+        var tools = new FileTools(Microsoft.Extensions.Options.Options.Create(options), t.Approvals, t.Moves);
+
+        // 4 files but a limit of 2: the limit must never look like the real number.
+        Assert.Contains("too many files to count", tools.CountFiles("Downloads"));
+        Assert.Contains("MORE than 2 files", tools.FolderSummary("Downloads"));
+        Assert.Contains("4 files", t.Tools.FolderSummary("Downloads"));
+    }
+
+    [Theory]
+    [InlineData("photos", "images")]
+    [InlineData("Pictures", "images")]
+    [InlineData("movies", "videos")]
+    [InlineData("pdfs", "documents")]
+    [InlineData("", "all")]
+    [InlineData("images", "images")]
+    public void Files_UnderstandsEverydayWordsForKinds(string said, string expected) =>
+        Assert.Equal(expected, FileTools.NormalizeKind(said));
+
+    [Fact]
+    public void Files_CountsPhotosLikeImages()
+    {
+        using var t = new TempFolders();
+
+        Assert.Contains(": 3 images files", t.Tools.CountFiles("Downloads", "photos"));
+    }
+
+    [Fact]
     public void Files_FindGivesTheExactPath()
     {
         using var t = new TempFolders();

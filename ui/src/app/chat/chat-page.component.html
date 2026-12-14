@@ -108,13 +108,13 @@
               </div>
             }
 
-            <!-- EVERYONE: an action waits for a person (7.4) -->
-            @if (reply.decision.agent === 'tools' || reply.decision.agent === 'files') {
+            <!-- EVERYONE: an action waits for a person (7.4). Only when one was really proposed. -->
+            @if (proposedAction(message)) {
               @if (devMode) {
-                <div class="hint">If the agent proposed an action, it waits for a human:
+                <div class="hint">An action is waiting for a human:
                   <a routerLink="/dev/approvals">open Approvals</a>.</div>
               } @else {
-                <div class="hint">Requests are only sent after a manager approves them.</div>
+                <div class="hint">Nothing has been done yet: this needs approval first.</div>
               }
             }
 
