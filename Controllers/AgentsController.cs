@@ -64,7 +64,11 @@ public class AgentsController : ControllerBase
     }
 
     [HttpPost("approvals/{id}")]
-    public IActionResult Decide(string id, ApprovalDecision decision, [FromServices] ApprovalStore store)
+    public IActionResult Decide(
+        string id,
+        ApprovalDecision decision,
+        [FromServices] ApprovalStore store,
+        [FromServices] FileMoveStore fileMoves)
     {
         var decided = store.Decide(id, decision.Approve!.Value);
 
@@ -73,7 +77,19 @@ public class AgentsController : ControllerBase
             return NotFound("Unknown or already decided.");
         }
 
-        return Ok(decided);
+        // 7.10: a file move the agent planned happens HERE, only after a person said yes.
+        string? outcome = null;
+
+        if (decided.Approved)
+        {
+            outcome = fileMoves.Execute(id);
+        }
+        else
+        {
+            fileMoves.Forget(id);
+        }
+
+        return Ok(new { decided.Action, decided.Approved, decided.DecidedAt, Outcome = outcome });
     }
 
     // ---------------- 7.5 Memory ----------------

@@ -1,4 +1,4 @@
-using System.ClientModel;
+﻿using System.ClientModel;
 using DocumentRAG.Models.Options;
 using Microsoft.Extensions.AI;
 
@@ -14,6 +14,7 @@ public static class AgentServiceRegistration
         SemanticKernelOptions sk)
     {
         services.Configure<AgentOptions>(configuration.GetSection(AgentOptions.SectionName));
+        services.Configure<FileAgentOptions>(configuration.GetSection("FileAgent"));
 
         // ---- The chat client with built-in tool calling (topics 7.4 and 7.9) ----
         // Same Ollama endpoint as Semantic Kernel. It is NOT registered as IChatClient,
@@ -67,6 +68,11 @@ public static class AgentServiceRegistration
         // ---- The front door: one endpoint that picks the right agent ----
         services.AddSingleton<ChatHistoryStore>();
         services.AddScoped<ChatRouter>();
+
+        // ---- 7.10 File assistant: real tools on this computer's folders ----
+        services.AddSingleton<FileMoveStore>();
+        services.AddScoped<FileTools>();
+        services.AddScoped<FileAgent>();
 
         return services;
     }

@@ -109,7 +109,7 @@
             }
 
             <!-- EVERYONE: an action waits for a person (7.4) -->
-            @if (reply.decision.agent === 'tools') {
+            @if (reply.decision.agent === 'tools' || reply.decision.agent === 'files') {
               @if (devMode) {
                 <div class="hint">If the agent proposed an action, it waits for a human:
                   <a routerLink="/dev/approvals">open Approvals</a>.</div>

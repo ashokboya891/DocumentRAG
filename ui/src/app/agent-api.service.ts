@@ -86,6 +86,8 @@ export interface DecidedAction {
   action: PendingAction;
   approved: boolean;
   decidedAt: string;
+  /** For a file move (7.10): what really happened, e.g. "Moved 12 of 12 files." */
+  outcome?: string | null;
 }
 
 /** One uploaded company document (admin page). */

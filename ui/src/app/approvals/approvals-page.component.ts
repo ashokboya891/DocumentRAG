@@ -16,6 +16,9 @@ export class ApprovalsPageComponent implements OnInit, OnDestroy {
   approvals: Approvals = { pending: [], decided: [] };
   error = '';
 
+  /** What the last decision did, e.g. "Moved 12 of 12 files." */
+  lastOutcome = '';
+
   private refresh: ReturnType<typeof setInterval> | null = null;
 
   constructor(private api: AgentApiService) {}
@@ -33,7 +36,14 @@ export class ApprovalsPageComponent implements OnInit, OnDestroy {
 
   decide(id: string, approve: boolean): void {
     this.api.decide(id, approve).subscribe({
-      next: () => this.load(),
+      next: decided => {
+        if (decided.outcome) {
+          this.lastOutcome = decided.outcome;
+        } else {
+          this.lastOutcome = decided.approved ? 'Approved.' : 'Rejected: nothing was done.';
+        }
+        this.load();
+      },
       error: () => (this.error = 'Could not save the decision (already decided?).')
     });
   }

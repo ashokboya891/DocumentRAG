@@ -22,3 +22,9 @@ small { color: var(--muted); }
 .reject { background: #dc2626; }
 .ok { color: #166534; font-weight: 600; }
 .no { color: #991b1b; font-weight: 600; }
+.outcome {
+  background: #dcfce7;
+  color: #166534;
+  border-radius: 8px;
+  padding: 8px 12px;
+}

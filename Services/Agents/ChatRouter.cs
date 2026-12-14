@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 using System.Text.RegularExpressions;
 
 namespace DocumentRAG.Services.Agents;
@@ -73,6 +73,7 @@ public record ChatTurn(string Question, string Answer);
 /// How it decides, in order (the first rule that matches wins):
 ///   0. Follow-up?        "How much is that…" → rewrite into a full question first (1 LLM call)
 ///   1. About the user?   "Remember that I…"  → memory agent (7.5)
+///   1b. About files?     "How many videos…"  → file assistant: count, find, move with approval (7.10)
 ///   2. Wants an action?  "Submit a request…" → tool calling + human approval (7.4)
 ///   3. A big goal?       "Prepare me for…"   → autonomous workflow in the background (7.6)
 ///   4. Several parts?    "…, and how…?"      → multi-agent team (7.8)
@@ -92,6 +93,9 @@ public class ChatRouter
         new RouteInfo("memory", "7.5", "Memory agent",
             "The user talks about themself or asks you to remember something.",
             "Remember that I work in the Sales team.", true),
+        new RouteInfo("files", "7.10", "File assistant",
+            "Files on this computer: count them, find where one is, or move them (a person approves moves).",
+            "How many images are in my Downloads folder?", true),
         new RouteInfo("tools", "7.4", "Tool calling + approval",
             "The user asks you to DO something (submit, book, apply). A human must approve it.",
             "Submit a leave request for 3 days next week", true),
@@ -123,6 +127,21 @@ public class ChatRouter
 
     private static readonly Regex AboutTheUser = new Regex(
         @"\b(remember|forget|my name|i am|i'm|i work|i prefer|i like|i live|about me|do you know me)\b",
+        RegexOptions.IgnoreCase);
+
+    // Files on this computer. Needs BOTH a file action and a file word ("how many … videos",
+    // "move … photos"), so a policy question like "Can I post photos of the office?" is not caught.
+    private static readonly Regex FileAction = new Regex(
+        @"\b(how many|count|find|where is|where's|locate|move|list|show me|organi[sz]e|sort|what is in|what's in)\b",
+        RegexOptions.IgnoreCase);
+
+    private static readonly Regex FileWord = new Regex(
+        @"\b(files?|folders?|photos|pictures|images|videos|downloads|desktop)\b",
+        RegexOptions.IgnoreCase);
+
+    // ...or a file name like "resume.pdf", or "find my …" / "where is my …".
+    private static readonly Regex FileName = new Regex(
+        @"\w\.(pdf|docx?|xlsx?|pptx?|jpe?g|png|gif|mp4|mov|zip|txt|csv)\b|\b(where is|locate|find) my\b",
         RegexOptions.IgnoreCase);
 
     private static readonly Regex BigGoal = new Regex(
@@ -173,6 +192,9 @@ public class ChatRouter
 
         checks.Add(new RouteCheck("About the user?", "memory", AboutTheUser.IsMatch(question),
             "Words like \"remember\", \"I am\", \"my name\": the user talks about themself."));
+
+        checks.Add(new RouteCheck("About files?", "files", IsAboutFiles(question),
+            "A file action (how many, find, move…) with a file word (files, folder, videos, Downloads…), or a file name like resume.pdf."));
 
         checks.Add(new RouteCheck("Wants an action?", "tools", ToolCallingAgent.MayAct(question),
             "An action word (submit, book, apply, request…) and it is not a question (no \"?\" at the end)."));
@@ -277,6 +299,8 @@ public class ChatRouter
         {
             case "memory":
                 return await _services.GetRequiredService<MemoryAgent>().ChatAsync(userId, question, ct);
+            case "files":
+                return await _services.GetRequiredService<FileAgent>().RunAsync(question, ct);
             case "tools":
                 return await _services.GetRequiredService<ToolCallingAgent>().RunAsync(question, ct);
             case "team":
@@ -320,6 +344,16 @@ public class ChatRouter
         }
 
         return firstLine;
+    }
+
+    private static bool IsAboutFiles(string question)
+    {
+        if (FileName.IsMatch(question))
+        {
+            return true;
+        }
+
+        return FileAction.IsMatch(question) && FileWord.IsMatch(question);
     }
 
     private static bool IsMultiPart(string question)

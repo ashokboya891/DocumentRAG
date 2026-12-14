@@ -9,9 +9,13 @@
     <p class="error">{{ error }}</p>
   }
 
+  @if (lastOutcome) {
+    <p class="outcome">{{ lastOutcome }}</p>
+  }
+
   <h3>Waiting for a decision ({{ approvals.pending.length }})</h3>
   @if (approvals.pending.length === 0) {
-    <p class="empty">Nothing waiting. Try in the chat: “Submit a leave request for 3 days next week”.</p>
+    <p class="empty">Nothing waiting. Try in the chat: “Submit a leave request for 3 days next week” or “Move the images from Downloads to Pictures”.</p>
   }
   @for (action of approvals.pending; track action.id) {
     <div class="card">

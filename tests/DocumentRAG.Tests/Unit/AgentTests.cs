@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using DocumentRAG.Models;
 using DocumentRAG.Models.Options;
 using DocumentRAG.Services;
@@ -518,6 +518,11 @@ public class AgentTests
     [InlineData("Is 2FA required?", "rag")]
     [InlineData("What is the mileage rate if I drive my own car for work?", "rag")]
     [InlineData("How do I request annual leave?", "rag")]
+    [InlineData("How many images are in my Downloads folder?", "files")]
+    [InlineData("Where is my resume.pdf?", "files")]
+    [InlineData("Move the videos from Downloads to Videos", "files")]
+    [InlineData("Can I post photos of the office on social media?", "rag")]
+    [InlineData("How many days of annual leave do I get?", "rag")]
     public void Router_PicksTheRightAgent(string question, string expected)
     {
         var decision = ChatRouter.Decide(question);
@@ -525,7 +530,7 @@ public class AgentTests
         Assert.Equal(expected, decision.Agent);
 
         // The UI shows every rule, and the chosen one is the first that matched.
-        Assert.Equal(7, decision.Checks.Count);
+        Assert.Equal(8, decision.Checks.Count);
         Assert.Equal(expected, decision.Checks.First(c => c.Matched).Agent);
     }
 
@@ -554,4 +559,101 @@ public class AgentTests
         Assert.Contains("150 km", next);
         Assert.DoesNotContain(PromptTemplates.NotFoundAnswer, next);
     }
+
+    // ---------------- 7.10 File assistant: real files, in a temporary folder ----------------
+
+    /// <summary>A throwaway folder with a few files, used as the only allowed root ("Downloads").</summary>
+    private sealed class TempFolders : IDisposable
+    {
+        public TempFolders()
+        {
+            Root = Path.Combine(Path.GetTempPath(), "file-agent-test-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(Path.Combine(Root, "Downloads", "Old"));
+            Directory.CreateDirectory(Path.Combine(Root, "Pictures"));
+
+            File.WriteAllText(Path.Combine(Root, "Downloads", "beach.jpg"), "x");
+            File.WriteAllText(Path.Combine(Root, "Downloads", "party.png"), "x");
+            File.WriteAllText(Path.Combine(Root, "Downloads", "resume.pdf"), "x");
+            File.WriteAllText(Path.Combine(Root, "Downloads", "Old", "trip.jpg"), "x");
+            File.WriteAllText(Path.Combine(Root, "Pictures", "beach.jpg"), "already here");
+
+            var options = new FileAgentOptions();
+            options.Roots["Downloads"] = Path.Combine(Root, "Downloads");
+            options.Roots["Pictures"] = Path.Combine(Root, "Pictures");
+
+            Approvals = new ApprovalStore();
+            Moves = new FileMoveStore();
+            Tools = new FileTools(Microsoft.Extensions.Options.Options.Create(options), Approvals, Moves);
+        }
+
+        public string Root { get; }
+        public ApprovalStore Approvals { get; }
+        public FileMoveStore Moves { get; }
+        public FileTools Tools { get; }
+
+        public void Dispose() => Directory.Delete(Root, true);
+    }
+
+    [Fact]
+    public void Files_CountsByKind()
+    {
+        using var t = new TempFolders();
+
+        Assert.Contains(": 3 images files", t.Tools.CountFiles("Downloads", "images"));
+        Assert.Contains(": 2 images files", t.Tools.CountFiles("Downloads", "images", includeSubfolders: false));
+        Assert.Contains(": 4 files", t.Tools.CountFiles("Downloads"));
+    }
+
+    [Fact]
+    public void Files_FindGivesTheExactPath()
+    {
+        using var t = new TempFolders();
+
+        Assert.Contains(Path.Combine(t.Root, "Downloads", "resume.pdf"), t.Tools.FindFiles("resume"));
+        Assert.StartsWith("No file", t.Tools.FindFiles("does-not-exist"));
+    }
+
+    [Theory]
+    [InlineData(@"C:\Windows")]
+    [InlineData(@"Downloads\..\..")]
+    [InlineData("Music")]
+    public void Files_RefusesFoldersOutsideTheAllowedOnes(string folder)
+    {
+        using var t = new TempFolders();
+
+        Assert.StartsWith("Error:", t.Tools.CountFiles(folder));
+        Assert.StartsWith("Error:", t.Tools.ProposeMove("all", folder, "Pictures"));
+    }
+
+    [Fact]
+    public void Files_MoveHappensOnlyAfterApproval_AndNeverOverwrites()
+    {
+        using var t = new TempFolders();
+        var downloads = Path.Combine(t.Root, "Downloads");
+        var pictures = Path.Combine(t.Root, "Pictures");
+
+        var reply = t.Tools.ProposeMove("images", "Downloads", "Pictures");
+
+        // 1. Only a plan: nothing has moved, and a person has something to approve.
+        Assert.Contains("NOTHING has moved", reply);
+        Assert.True(File.Exists(Path.Combine(downloads, "beach.jpg")));
+        var pending = Assert.Single(t.Approvals.Pending);
+
+        // 2. A person approves → the files move (subfolders are left alone).
+        t.Approvals.Decide(pending.Id, true);
+        var outcome = t.Moves.Execute(pending.Id);
+
+        Assert.Equal("Moved 2 of 2 files.", outcome);
+        Assert.False(File.Exists(Path.Combine(downloads, "beach.jpg")));
+        Assert.True(File.Exists(Path.Combine(downloads, "Old", "trip.jpg")));
+        Assert.True(File.Exists(Path.Combine(pictures, "party.png")));
+
+        // 3. The existing Pictures\beach.jpg was kept; the new one got another name.
+        Assert.Equal("already here", File.ReadAllText(Path.Combine(pictures, "beach.jpg")));
+        Assert.True(File.Exists(Path.Combine(pictures, "beach (1).jpg")));
+
+        // 4. A plan can only run once.
+        Assert.Null(t.Moves.Execute(pending.Id));
+    }
 }
+
