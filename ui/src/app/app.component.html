@@ -1,9 +1,15 @@
 <header class="bar">
   <span class="brand">Policy Assistant</span>
   <nav>
-    <a routerLink="/" routerLinkActive="active" [routerLinkActiveOptions]="{ exact: true }">Chat</a>
-    <a routerLink="/approvals" routerLinkActive="active">Approvals</a>
-    <a routerLink="/how-it-decides" routerLinkActive="active">How it decides</a>
+    <a routerLink="/" routerLinkActive="active" [routerLinkActiveOptions]="{ exact: true }">Employee</a>
+
+    <span class="group">Admin</span>
+    <a routerLink="/admin" routerLinkActive="active">Documents</a>
+
+    <span class="group">Developer</span>
+    <a routerLink="/dev" routerLinkActive="active" [routerLinkActiveOptions]="{ exact: true }">Console</a>
+    <a routerLink="/dev/approvals" routerLinkActive="active">Approvals</a>
+    <a routerLink="/dev/how-it-decides" routerLinkActive="active">How it decides</a>
   </nav>
 </header>
 

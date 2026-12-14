@@ -403,6 +403,124 @@ public class QdrantService : IQdrantService
         return json.GetProperty("result").GetProperty("count").GetInt64();
     }
 
+    public async Task<List<StoredDocument>> ListDocumentsAsync(CancellationToken cancellationToken = default)
+    {
+        // documentId -> (file name, number of chunks)
+        var fileNames = new Dictionary<string, string>();
+        var counts = new Dictionary<string, int>();
+
+        var fields = new[] { "documentId", "fileName" };
+
+        await ScrollAsync(fields, point =>
+        {
+            if (!point.TryGetProperty("payload", out var payload) ||
+                !payload.TryGetProperty("documentId", out var idElement))
+            {
+                return;
+            }
+
+            var id = idElement.GetString() ?? "";
+
+            if (!counts.ContainsKey(id))
+            {
+                counts[id] = 0;
+                var name = "";
+
+                if (payload.TryGetProperty("fileName", out var nameElement))
+                {
+                    name = nameElement.GetString() ?? "";
+                }
+
+                fileNames[id] = name;
+            }
+
+            counts[id] = counts[id] + 1;
+        }, cancellationToken);
+
+        var documents = new List<StoredDocument>();
+
+        foreach (var entry in counts)
+        {
+            if (Guid.TryParse(entry.Key, out var documentId))
+            {
+                documents.Add(new StoredDocument(documentId, fileNames[entry.Key], entry.Value));
+            }
+        }
+
+        documents.Sort((a, b) => string.Compare(a.FileName, b.FileName, StringComparison.OrdinalIgnoreCase));
+        return documents;
+    }
+
+    public async Task<int> DeleteAllChunksAsync(CancellationToken cancellationToken = default)
+    {
+        // 1. Collect the id of every point. (The collection itself stays: it was created by hand
+        //    with the right vector size, and the app expects it to exist.)
+        var ids = new List<JsonElement>();
+
+        await ScrollAsync(null, point => ids.Add(point.GetProperty("id").Clone()), cancellationToken);
+
+        // 2. Delete them by id, in batches.
+        foreach (var batch in ids.Chunk(256))
+        {
+            var response = await _httpClient.PostAsJsonAsync(
+                Path("points/delete?wait=true"),
+                new { points = batch },
+                cancellationToken);
+
+            response.EnsureSuccessStatusCode();
+        }
+
+        _logger.LogWarning("Deleted all {Count} chunks from the {Collection} collection.", ids.Count, _collection);
+        return ids.Count;
+    }
+
+    /// <summary>Walks through every point, page by page. payloadFields null = no payload, ids only.</summary>
+    private async Task ScrollAsync(string[]? payloadFields, Action<JsonElement> onPoint, CancellationToken cancellationToken)
+    {
+        object? offset = null;
+
+        do
+        {
+            var request = new Dictionary<string, object?>
+            {
+                ["limit"] = 256,
+                ["with_vector"] = false
+            };
+
+            if (payloadFields == null)
+            {
+                request["with_payload"] = false;
+            }
+            else
+            {
+                request["with_payload"] = payloadFields;
+            }
+
+            if (offset != null)
+            {
+                request["offset"] = offset;
+            }
+
+            var response = await _httpClient.PostAsJsonAsync(Path("points/scroll"), request, cancellationToken);
+            response.EnsureSuccessStatusCode();
+
+            var result = (await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken)).GetProperty("result");
+
+            foreach (var point in result.GetProperty("points").EnumerateArray())
+            {
+                onPoint(point);
+            }
+
+            offset = null;
+
+            if (result.TryGetProperty("next_page_offset", out var next) && next.ValueKind != JsonValueKind.Null)
+            {
+                offset = next.Clone();
+            }
+        }
+        while (offset != null);
+    }
+
     private static object MatchValue(string key, string value) =>
         new { key, match = new { value } };
 

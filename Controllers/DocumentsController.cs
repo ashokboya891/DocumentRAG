@@ -291,6 +291,47 @@ namespace DocumentRAG.Controllers
             });
         }
 
+        // ---------------- Admin: see and remove the company's documents ----------------
+        // Demo only: there is no login, so anyone can call these. A real app allows them to admins only.
+
+        /// <summary>Every uploaded document and how many chunks it has.</summary>
+        [HttpGet]
+        public async Task<IActionResult> List(CancellationToken ct)
+        {
+            return Ok(await _qdrantService.ListDocumentsAsync(ct));
+        }
+
+        /// <summary>Removes one document: the agents can no longer find it.</summary>
+        [HttpDelete("{documentId:guid}")]
+        public async Task<IActionResult> Delete(Guid documentId)
+        {
+            await _qdrantService.DeleteDocumentChunksAsync(documentId);
+
+            // Cached answers may quote the removed document.
+            _responseCache.Invalidate();
+
+            _logger.LogWarning("Document {DocumentId} was deleted.", documentId);
+            return NoContent();
+        }
+
+        /// <summary>
+        /// Start fresh: removes EVERY document. The caller must send ?confirm=DELETE-ALL,
+        /// so it can never happen by an accidental click or a mistyped request.
+        /// </summary>
+        [HttpDelete]
+        public async Task<IActionResult> DeleteAll([FromQuery] string? confirm, CancellationToken ct)
+        {
+            if (confirm != "DELETE-ALL")
+            {
+                return BadRequest("To delete every document, send ?confirm=DELETE-ALL.");
+            }
+
+            var deletedChunks = await _qdrantService.DeleteAllChunksAsync(ct);
+            _responseCache.Invalidate();
+
+            return Ok(new { DeletedChunks = deletedChunks });
+        }
+
 
         [HttpPost("search")]
         public async Task<IActionResult> Search(

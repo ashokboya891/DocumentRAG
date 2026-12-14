@@ -26,6 +26,12 @@ namespace DocumentRAG.Services.Interfaces
 
         Task<List<RetrievedChunk>> GetAllChunksAsync(CancellationToken cancellationToken = default);
 
+        /// <summary>Every uploaded document with its number of chunks (for the admin page).</summary>
+        Task<List<StoredDocument>> ListDocumentsAsync(CancellationToken cancellationToken = default);
+
+        /// <summary>Deletes every chunk of every document. Returns how many chunks were deleted.</summary>
+        Task<int> DeleteAllChunksAsync(CancellationToken cancellationToken = default);
+
         Task<List<RetrievedChunk>> SearchKeywordChunksAsync(
             string question,
             int topK = 3,

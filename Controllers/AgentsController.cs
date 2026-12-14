@@ -191,9 +191,21 @@ public class AgentsController : ControllerBase
 
     /// <summary>The router decides which agent answers, explains why, and runs it.</summary>
     [HttpPost("ask")]
-    public async Task<ActionResult<RoutedReply>> Ask(AskRequest request, [FromServices] ChatRouter router, CancellationToken ct)
+    public async Task<ActionResult<RoutedReply>> Ask(
+        AskRequest request,
+        [FromServices] ChatRouter router,
+        [FromServices] IWebHostEnvironment environment,
+        CancellationToken ct)
     {
         var mode = request.Mode ?? ChatRouter.Auto;
+
+        // Choosing an agent by hand is a developer tool. Hiding the dropdown in the employee's
+        // window is not enough (anyone can send "mode" themselves), so the server checks too.
+        if (mode != ChatRouter.Auto && !environment.IsDevelopment())
+        {
+            return StatusCode(403, "Only the router may choose an agent.");
+        }
+
         var known = mode == ChatRouter.Auto;
 
         foreach (var route in ChatRouter.Catalog)

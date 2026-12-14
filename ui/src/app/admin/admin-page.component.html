@@ -1,0 +1,64 @@
+<div class="page">
+  <h2>Company documents</h2>
+  <p class="intro">
+    The assistant answers <strong>only</strong> from the documents here. Upload a new version with the
+    <strong>same file name</strong> and it replaces the old one.
+  </p>
+
+  @if (error) {
+    <p class="error">{{ error }}</p>
+  }
+
+  <!-- 1. UPLOAD -->
+  <section class="card">
+    <h3>Upload</h3>
+    <label class="picker" [class.disabled]="uploading">
+      <input type="file" accept=".pdf,.png,.jpg,.jpeg" multiple (change)="onFilesChosen($event)" [disabled]="uploading" />
+      {{ uploading ? 'Uploading…' : 'Choose PDF or image files' }}
+    </label>
+    <small>Each file is read, cut into chunks and turned into embeddings. A few seconds to a minute per file.</small>
+
+    @if (uploads.length > 0) {
+      <ul class="uploads">
+        @for (item of uploads; track item.name) {
+          <li [attr.data-state]="item.state">
+            <span class="state">{{ item.state }}</span> {{ item.name }}
+            @if (item.note) {
+              <small> · {{ item.note }}</small>
+            }
+          </li>
+        }
+      </ul>
+    }
+  </section>
+
+  <!-- 2. WHAT IS STORED -->
+  <section class="card">
+    <h3>Stored ({{ documents.length }} documents, {{ totalChunks }} chunks)</h3>
+    @if (documents.length === 0) {
+      <p class="empty">No documents yet. The assistant will say “I could not find this information” to every policy question.</p>
+    }
+    @for (document of documents; track document.documentId) {
+      <div class="row">
+        <div>
+          <div class="name">{{ document.fileName }}</div>
+          <small>{{ document.chunks }} chunks</small>
+        </div>
+        <button type="button" class="remove" (click)="remove(document)">Remove</button>
+      </div>
+    }
+  </section>
+
+  <!-- 3. START FRESH -->
+  <section class="card danger">
+    <h3>Start fresh</h3>
+    <p>Removes <strong>every</strong> document, for example before loading another company's policies.
+      This cannot be undone. Type <code>DELETE</code> to confirm.</p>
+    <div class="confirm">
+      <input [(ngModel)]="confirmText" placeholder="Type DELETE" [disabled]="deletingAll" />
+      <button type="button" class="remove" [disabled]="confirmText !== 'DELETE' || deletingAll" (click)="deleteAll()">
+        {{ deletingAll ? 'Deleting…' : 'Delete all documents' }}
+      </button>
+    </div>
+  </section>
+</div>

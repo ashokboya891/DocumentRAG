@@ -5,5 +5,12 @@
     "changeOrigin": true,
     "timeout": 600000,
     "proxyTimeout": 600000
+  },
+  "/documents": {
+    "target": "https://localhost:7145",
+    "secure": false,
+    "changeOrigin": true,
+    "timeout": 600000,
+    "proxyTimeout": 600000
   }
 }

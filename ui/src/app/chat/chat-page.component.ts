@@ -1,24 +1,14 @@
-import { Component, OnDestroy, OnInit } from '@angular/core';
+import { Component, Input, OnDestroy, OnInit } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
-import { HttpErrorResponse } from '@angular/common/http';
 import { Subject, Subscription, debounceTime, distinctUntilChanged, switchMap, of, catchError } from 'rxjs';
-import { AgentApiService, RouteDecision, RouteInfo, RoutedReply, WorkflowRun } from '../agent-api.service';
+import { AgentApiService, RouteDecision, RouteInfo } from '../agent-api.service';
+import { ChatMessage, ChatStoreService, ChatWindow, Conversation } from './chat-store.service';
 
-/** One bubble in the chat. */
-interface ChatMessage {
-  role: 'user' | 'assistant';
-  text: string;
-  reply?: RoutedReply;
-  run?: WorkflowRun;
-  error?: string;
-  waiting?: boolean;
-  showWhy?: boolean;
-  showSteps?: boolean;
-}
-
-const FinishedStatuses = ['Completed', 'Cancelled', 'TimedOut', 'Failed'];
-
+/**
+ * The chat SCREEN. It only shows things: the chats themselves live in ChatStoreService,
+ * so they survive moving to another page, a refresh, and closing the browser.
+ */
 @Component({
   selector: 'app-chat-page',
   imports: [FormsModule, RouterLink],
@@ -26,27 +16,46 @@ const FinishedStatuses = ['Completed', 'Cancelled', 'TimedOut', 'Failed'];
   styleUrl: './chat-page.component.css'
 })
 export class ChatPageComponent implements OnInit, OnDestroy {
-  messages: ChatMessage[] = [];
+  /**
+   * Set from the route (app.routes.ts): false on "/" (employees), true on "/dev" (developers).
+   * Employees never choose an agent: the router decides everything.
+   */
+  @Input() devMode = false;
+
   routes: RouteInfo[] = [];
 
   draft = '';
   mode = 'auto';
   userId = 'demo-user';
-  busy = false;
-  waitedSeconds = 0;
 
-  /** The router's guess while you type (rules only, no LLM). */
+  /** The router's guess while you type (developers only; rules only, no LLM). */
   preview: RouteDecision | null = null;
 
-  /** One chat = one session id, so follow-ups ("how much is that…") work. */
-  private sessionId = crypto.randomUUID().replace(/-/g, '');
+  /** Ticks every second, so "Thinking… 12 s" counts up. */
+  now = Date.now();
 
   private typing = new Subject<string>();
   private subscriptions = new Subscription();
-  private timer: ReturnType<typeof setInterval> | null = null;
-  private polls: ReturnType<typeof setInterval>[] = [];
+  private clock: ReturnType<typeof setInterval> | null = null;
 
-  constructor(private api: AgentApiService) {}
+  constructor(private api: AgentApiService, private store: ChatStoreService) {}
+
+  /** Employee and developer keep separate histories. */
+  get window(): ChatWindow {
+    return this.devMode ? 'dev' : 'employee';
+  }
+
+  get conversation(): Conversation {
+    return this.store.current(this.window);
+  }
+
+  get history(): Conversation[] {
+    return this.store.conversations(this.window);
+  }
+
+  get busy(): boolean {
+    return this.store.isBusy(this.window);
+  }
 
   ngOnInit(): void {
     this.subscriptions.add(
@@ -68,25 +77,89 @@ export class ChatPageComponent implements OnInit, OnDestroy {
         )
         .subscribe(decision => (this.preview = decision))
     );
+
+    this.clock = setInterval(() => (this.now = Date.now()), 1000);
   }
 
   ngOnDestroy(): void {
+    // Only the screen goes away. A question still waiting keeps going inside the store.
     this.subscriptions.unsubscribe();
-    this.stopTimer();
 
-    for (const poll of this.polls) {
-      clearInterval(poll);
+    if (this.clock) {
+      clearInterval(this.clock);
     }
   }
 
-  onTyping(text: string): void {
-    this.typing.next(text);
+  // ---------------- History sidebar ----------------
+
+  newChat(): void {
+    this.store.newChat(this.window);
+    this.draft = '';
+    this.preview = null;
   }
 
-  /** Fill the box with an example question. */
+  open(conversation: Conversation): void {
+    this.store.open(this.window, conversation.id);
+  }
+
+  remove(conversation: Conversation, event: Event): void {
+    event.stopPropagation(); // don't also open it
+    this.store.remove(this.window, conversation.id);
+  }
+
+  // ---------------- Chat ----------------
+
+  onTyping(text: string): void {
+    if (this.devMode) {
+      this.typing.next(text);
+    }
+  }
+
   useExample(route: RouteInfo): void {
     this.draft = route.example;
     this.onTyping(this.draft);
+  }
+
+  send(): void {
+    const text = this.draft.trim();
+
+    if (text.length === 0 || this.busy) {
+      return;
+    }
+
+    // Employees always get "auto": the router decides which agent answers.
+    let mode = 'auto';
+
+    if (this.devMode) {
+      mode = this.mode;
+    }
+
+    this.store.send(this.window, text, this.userId, mode);
+    this.draft = '';
+    this.preview = null;
+  }
+
+  cancelRun(message: ChatMessage): void {
+    this.store.cancelRun(message);
+  }
+
+  toggleWhy(message: ChatMessage): void {
+    message.showWhy = !message.showWhy;
+    this.store.save(this.window);
+  }
+
+  toggleSteps(message: ChatMessage): void {
+    message.showSteps = !message.showSteps;
+    this.store.save(this.window);
+  }
+
+  // ---------------- Display helpers ----------------
+
+  waitedSeconds(message: ChatMessage): number {
+    if (!message.startedAt) {
+      return 0;
+    }
+    return Math.max(0, Math.floor((this.now - message.startedAt) / 1000));
   }
 
   nameOf(agent: string): string {
@@ -98,101 +171,27 @@ export class ChatPageComponent implements OnInit, OnDestroy {
     return agent;
   }
 
-  send(): void {
-    const text = this.draft.trim();
-
-    if (text.length === 0 || this.busy) {
-      return;
-    }
-
-    this.messages.push({ role: 'user', text });
-    const answer: ChatMessage = { role: 'assistant', text: '', waiting: true };
-    this.messages.push(answer);
-
-    this.draft = '';
-    this.preview = null;
-    this.busy = true;
-    this.startTimer();
-
-    this.api.ask(text, this.sessionId, this.userId, this.mode).subscribe({
-      next: reply => {
-        answer.waiting = false;
-        answer.reply = reply;
-
-        if (reply.result) {
-          answer.text = reply.result.answer;
-        } else if (reply.run) {
-          // A background job: show its ticket and keep checking on it.
-          answer.run = reply.run;
-          answer.text = `Working on it in the background (ticket ${reply.run.id})…`;
-          this.watch(answer, reply.run.id);
-        }
-
-        this.done();
-      },
-      error: (error: HttpErrorResponse) => {
-        answer.waiting = false;
-        answer.error = this.describe(error);
-        this.done();
-      }
-    });
-  }
-
-  cancelRun(message: ChatMessage): void {
-    if (message.run) {
-      this.api.cancelWorkflow(message.run.id).subscribe();
-    }
-  }
-
   seconds(ms: number): string {
     return (ms / 1000).toFixed(1);
   }
 
-  /** 7.6: ask the background job for its progress every 3 seconds until it finishes. */
-  private watch(message: ChatMessage, id: string): void {
-    const poll = setInterval(() => {
-      this.api.workflow(id).subscribe(run => {
-        message.run = run;
-
-        if (FinishedStatuses.includes(run.status)) {
-          clearInterval(poll);
-
-          if (run.result) {
-            message.text = run.result.answer;
-          } else {
-            message.text = `The background job ended: ${run.status}. ${run.error ?? ''}`;
-          }
-        }
-      });
-    }, 3000);
-
-    this.polls.push(poll);
-  }
-
-  private describe(error: HttpErrorResponse): string {
-    if (error.status === 0 || error.status === 504) {
-      return 'The API is not reachable. Is the .NET app running on https://localhost:7145?';
+  /** Words an employee understands, instead of the internal status names. */
+  statusText(status: string): string {
+    if (!this.devMode) {
+      if (status === 'Queued' || status === 'Running') {
+        return 'Working on it…';
+      }
+      if (status === 'Completed') {
+        return 'Done';
+      }
     }
-    if (typeof error.error === 'string' && error.error.length > 0) {
-      return `${error.status}: ${error.error}`;
+    return status;
+  }
+
+  errorText(message: ChatMessage): string {
+    if (this.devMode) {
+      return message.error ?? '';
     }
-    return `${error.status}: ${error.message}`;
-  }
-
-  private done(): void {
-    this.busy = false;
-    this.stopTimer();
-  }
-
-  private startTimer(): void {
-    this.waitedSeconds = 0;
-    this.timer = setInterval(() => this.waitedSeconds++, 1000);
-  }
-
-  private stopTimer(): void {
-    if (this.timer) {
-      clearInterval(this.timer);
-      this.timer = null;
-    }
+    return 'Sorry, something went wrong. Please try again in a moment.';
   }
 }

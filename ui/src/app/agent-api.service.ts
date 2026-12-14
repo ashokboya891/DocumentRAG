@@ -88,6 +88,22 @@ export interface DecidedAction {
   decidedAt: string;
 }
 
+/** One uploaded company document (admin page). */
+export interface StoredDocument {
+  documentId: string;
+  fileName: string;
+  chunks: number;
+}
+
+/** What POST /documents/upload returns. */
+export interface UploadResult {
+  message?: string;
+  fileName?: string;
+  totalChunks?: number;
+  previousVersionReplaced?: boolean;
+  storedInQdrant: boolean;
+}
+
 export interface Approvals {
   pending: PendingAction[];
   decided: DecidedAction[];
@@ -95,7 +111,7 @@ export interface Approvals {
 
 /**
  * Every call the UI makes to the .NET API.
- * "/agents/..." goes through the Angular dev proxy (proxy.conf.json) to https://localhost:7145.
+ * "/agents/..." and "/documents/..." go through the Angular dev proxy (proxy.conf.json) to https://localhost:7145.
  */
 @Injectable({ providedIn: 'root' })
 export class AgentApiService {
@@ -129,5 +145,27 @@ export class AgentApiService {
 
   decide(id: string, approve: boolean): Observable<DecidedAction> {
     return this.http.post<DecidedAction>(`/agents/approvals/${id}`, { approve });
+  }
+
+  // ---- Admin: the company's documents ----
+
+  documents(): Observable<StoredDocument[]> {
+    return this.http.get<StoredDocument[]>('/documents');
+  }
+
+  /** Read the file, cut it into chunks, embed them and store them in Qdrant (can take a while). */
+  upload(file: File): Observable<UploadResult> {
+    const form = new FormData();
+    form.append('file', file, file.name);
+    return this.http.post<UploadResult>('/documents/upload', form);
+  }
+
+  deleteDocument(documentId: string): Observable<unknown> {
+    return this.http.delete(`/documents/${documentId}`);
+  }
+
+  /** Start fresh: removes every document. The server insists on the confirm word. */
+  deleteAllDocuments(): Observable<{ deletedChunks: number }> {
+    return this.http.delete<{ deletedChunks: number }>('/documents?confirm=DELETE-ALL');
   }
 }
