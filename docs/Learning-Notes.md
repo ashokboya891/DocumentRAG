@@ -1707,7 +1707,19 @@ They create a **temporary folder** with a few files and check: counting by type;
 - **Evaluation:** a list of test questions with right answers, scored automatically after every change.
 - **MCP:** tools as a standard "socket" (it sits right after Lesson 6, tools).
 - Streaming answers, security (API keys, prompt injection), Docker Compose.
-- Later projects: the job match assistant (match + tailor, I click Apply myself), login/JWT, multi-tenant.
+- Later projects: the job match assistant (match + tailor, I click Apply myself), multi-tenant.
+
+### Decision (2026-12-15): login = JWT with roles, register and refresh tokens
+- **Why JWT now:** my own screens need to know **which person** is using them. Today anyone can open `/admin` and delete documents.
+- **What it will include:**
+  - **Register** and **login** (password stored only as a hash, never as plain text).
+  - **Roles:** `employee` (chat), `admin` (documents), `developer` (console, approvals). New users get `employee`; an admin gives other roles.
+  - **Access token (JWT):** short-lived (~15 min), sent with every request (`Authorization: Bearer …`).
+  - **Refresh token:** long-lived (~7 days), used to get a new access token without logging in again; replaced on every use, and deleted on logout.
+  - **Server checks:** `[Authorize(Roles = "admin")]` on the admin endpoints, and so on. The UI hides menus, but **the server decides** (the rule from P2.3).
+  - **Angular:** login/register pages, an interceptor that adds the token and refreshes it, and route guards per role.
+  - **Per-user data:** the memory agent and chat history use the real logged-in user instead of `demo-user`.
+- **Later, not now:** API keys (app-to-app integration) and SSO. **API key = which APP; JWT = which PERSON.**
 
 ### My Python diary
 *(After each day: the date, what I learned, what confused me, and the C# idea it matched.)*
