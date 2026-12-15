@@ -132,7 +132,7 @@ public class ChatRouter
     // Files on this computer. Needs BOTH a file action and a file word ("how many … videos",
     // "move … photos"), so a policy question like "Can I post photos of the office?" is not caught.
     private static readonly Regex FileAction = new Regex(
-        @"\b(how many|count|find|where is|where's|locate|move|list|show me|organi[sz]e|sort|what is in|what's in)\b",
+        @"\b(how many|count|find|where is|where's|locate|move|list|show me|organi[sz]e|sort|what is in|what's in|delete|remove|rename|copy)\b",
         RegexOptions.IgnoreCase);
 
     private static readonly Regex FileWord = new Regex(

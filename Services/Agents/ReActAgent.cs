@@ -1,4 +1,4 @@
-using System.Text;
+﻿using System.Text;
 using System.Text.Json;
 using DocumentRAG.Models.Options;
 using Microsoft.Extensions.Options;
@@ -46,6 +46,9 @@ public class ReActAgent
         // Steps already taken, to notice when the model goes in circles.
         var alreadyDone = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
+        // The model's latest conclusion, handed to the writer as a draft to check (not as a fact).
+        var lastThought = "";
+
         var systemPrompt = $$$"""
             You solve a question step by step. In each step you think, then use ONE tool. Tools:
             {{{_tools.Describe()}}}
@@ -87,6 +90,7 @@ public class ReActAgent
             }
 
             _run.Step("thought", turn.Thought);
+            lastThought = turn.Thought;
 
             // ---- 2. Does it want to stop? ----
             var wantsToFinish = AgentToolbox.CleanName(turn.Action).Equals("finish", StringComparison.OrdinalIgnoreCase);
@@ -129,7 +133,7 @@ public class ReActAgent
         }
 
         // Write the final answer from the evidence the tools collected.
-        var answer = await _writer.WriteAsync(question, _run.Evidence, ct);
+        var answer = await _writer.WriteAsync(question, _run.Evidence, ct, lastThought);
         return _run.Finish("7.2 ReAct", answer);
     }
 }

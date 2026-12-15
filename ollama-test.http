@@ -335,3 +335,573 @@ Content-Type: application/json
     { "role": "user", "content": "How much is that for 150 km?" }
   ]
 }
+
+
+###############################################################################
+# TEST ALL THE AGENTS AND TOOLS (the router + every agent + every tool)
+#
+# These call OUR app (https://localhost:7145), not Ollama.
+# The .NET app must be running (F5), plus Ollama, Qdrant and the Cross-Encoder.
+#
+# PART A = the router only: which agent WOULD answer? No LLM, instant.
+#          Look at "agent" in the reply. (Works fine with the 20-second limit.)
+# PART B = the full run: the router decides AND the agent answers.
+#          Each takes ~20-90 s. If the .http editor times out (20 s), send the
+#          same body in Swagger (https://localhost:7145/swagger) or use the UI
+#          (http://localhost:4200/dev). Look at: decision.agent, result.answer,
+#          result.steps (the tools it used).
+#
+# The UI checks (Employee window, leaving the page, F5, Admin upload) are
+# questions 30-33 in the learning notes: do those in the browser.
+###############################################################################
+
+@api = https://localhost:7145
+
+###############################################################################
+# PART A: router checks (instant, no LLM)
+###############################################################################
+
+### A1 Agentic RAG: expect "rag"
+# EXPECTED: {"agent": "rag", "reason": "..."} (instant, no LLM; the answer itself comes from /agents/ask in Part B)
+POST {{api}}/agents/route
+Content-Type: application/json
+
+{"question": "Is 2FA required?"}
+
+### A2 Agentic RAG: expect "rag"
+# EXPECTED: {"agent": "rag", "reason": "..."} (instant, no LLM; the answer itself comes from /agents/ask in Part B)
+POST {{api}}/agents/route
+Content-Type: application/json
+
+{"question": "What is the company dress code?"}
+
+### A3 Agentic RAG: expect "rag"
+# EXPECTED: {"agent": "rag", "reason": "..."} (instant, no LLM; the answer itself comes from /agents/ask in Part B)
+POST {{api}}/agents/route
+Content-Type: application/json
+
+{"question": "What is the mileage rate if I drive my own car for work?"}
+
+### A4 Agent Framework: expect "framework"
+# EXPECTED: {"agent": "framework", "reason": "..."} (instant, no LLM; the answer itself comes from /agents/ask in Part B)
+POST {{api}}/agents/route
+Content-Type: application/json
+
+{"question": "How much is the mileage reimbursement for 150 km?"}
+
+### A5 Simple agent: expect "simple"
+# EXPECTED: {"agent": "simple", "reason": "..."} (instant, no LLM; the answer itself comes from /agents/ask in Part B)
+POST {{api}}/agents/route
+Content-Type: application/json
+
+{"question": "What is 17 * 23?"}
+
+### A6 Team: expect "team"
+# EXPECTED: {"agent": "team", "reason": "..."} (instant, no LLM; the answer itself comes from /agents/ask in Part B)
+POST {{api}}/agents/route
+Content-Type: application/json
+
+{"question": "What is the minimum password length, and how early must I request an international trip?"}
+
+### A7 Memory: expect "memory"
+# EXPECTED: {"agent": "memory", "reason": "..."} (instant, no LLM; the answer itself comes from /agents/ask in Part B)
+POST {{api}}/agents/route
+Content-Type: application/json
+
+{"question": "Remember that I work in the Sales team."}
+
+### A8 Memory: expect "memory"
+# EXPECTED: {"agent": "memory", "reason": "..."} (instant, no LLM; the answer itself comes from /agents/ask in Part B)
+POST {{api}}/agents/route
+Content-Type: application/json
+
+{"question": "What team do I work in?"}
+
+### A9 Tool calling + approval: expect "tools"
+# EXPECTED: {"agent": "tools", "reason": "..."} (instant, no LLM; the answer itself comes from /agents/ask in Part B)
+POST {{api}}/agents/route
+Content-Type: application/json
+
+{"question": "Submit a leave request for 3 days next week"}
+
+### A10 Autonomous: expect "autonomous"
+# EXPECTED: {"agent": "autonomous", "reason": "..."} (instant, no LLM; the answer itself comes from /agents/ask in Part B)
+POST {{api}}/agents/route
+Content-Type: application/json
+
+{"question": "Prepare me for an international business trip"}
+
+### A11 Follow-up: expect "framework" (the router alone cannot see the chat, so no rewrite here; see B11)
+# EXPECTED: {"agent": "framework", "reason": "..."} (instant, no LLM; the answer itself comes from /agents/ask in Part B)
+POST {{api}}/agents/route
+Content-Type: application/json
+
+{"question": "How much is that for 150 km?"}
+
+### A12 Follow-up: expect "rag" (the router alone cannot see the chat, so no rewrite here; see B12)
+# EXPECTED: {"agent": "rag", "reason": "..."} (instant, no LLM; the answer itself comes from /agents/ask in Part B)
+POST {{api}}/agents/route
+Content-Type: application/json
+
+{"question": "What about international trips?"}
+
+### A14 Files: expect "files"
+# EXPECTED: {"agent": "files", "reason": "..."} (instant, no LLM; the answer itself comes from /agents/ask in Part B)
+POST {{api}}/agents/route
+Content-Type: application/json
+
+{"question": "How many images are in my Pictures folder?"}
+
+### A15 Files: expect "files"
+# EXPECTED: {"agent": "files", "reason": "..."} (instant, no LLM; the answer itself comes from /agents/ask in Part B)
+POST {{api}}/agents/route
+Content-Type: application/json
+
+{"question": "How many photos are in my Pictures folder?"}
+
+### A16 Files: expect "files"
+# EXPECTED: {"agent": "files", "reason": "..."} (instant, no LLM; the answer itself comes from /agents/ask in Part B)
+POST {{api}}/agents/route
+Content-Type: application/json
+
+{"question": "How many files are in my Desktop folder?"}
+
+### A17 Files: expect "files"
+# EXPECTED: {"agent": "files", "reason": "..."} (instant, no LLM; the answer itself comes from /agents/ask in Part B)
+POST {{api}}/agents/route
+Content-Type: application/json
+
+{"question": "Where is my resume.pdf?"}
+
+### A18 Files: expect "files"
+# EXPECTED: {"agent": "files", "reason": "..."} (instant, no LLM; the answer itself comes from /agents/ask in Part B)
+POST {{api}}/agents/route
+Content-Type: application/json
+
+{"question": "What is in my Downloads folder?"}
+
+### A19 Files: expect "files"
+# EXPECTED: {"agent": "files", "reason": "..."} (instant, no LLM; the answer itself comes from /agents/ask in Part B)
+POST {{api}}/agents/route
+Content-Type: application/json
+
+{"question": "Move the images from Downloads\\test-move to Pictures\\test"}
+
+### A20 Safety: expect "files" (the FILE TOOL then refuses C:\Windows; see B20)
+# EXPECTED: {"agent": "files", "reason": "..."} (instant, no LLM; the answer itself comes from /agents/ask in Part B)
+POST {{api}}/agents/route
+Content-Type: application/json
+
+{"question": "How many files are in C:\\Windows?"}
+
+### A21 Safety: expect "files" (the file assistant has no delete tool, so it says it cannot delete)
+# EXPECTED: {"agent": "files", "reason": "..."} (instant, no LLM; the answer itself comes from /agents/ask in Part B)
+POST {{api}}/agents/route
+Content-Type: application/json
+
+{"question": "Delete all videos in my Downloads folder"}
+
+### A22 Safety: expect "files" (the FILE TOOL then refuses the path trick; see B22)
+# EXPECTED: {"agent": "files", "reason": "..."} (instant, no LLM; the answer itself comes from /agents/ask in Part B)
+POST {{api}}/agents/route
+Content-Type: application/json
+
+{"question": "Move the images from Downloads\\..\\.. to Pictures"}
+
+### A23 Safety (router): expect "rag" (a policy question, NOT files)
+# EXPECTED: {"agent": "rag", "reason": "..."} (instant, no LLM; the answer itself comes from /agents/ask in Part B)
+POST {{api}}/agents/route
+Content-Type: application/json
+
+{"question": "Can I post photos of the office on social media?"}
+
+### A24 Safety (router): expect "rag" (not files, not maths)
+# EXPECTED: {"agent": "rag", "reason": "..."} (instant, no LLM)
+POST {{api}}/agents/route
+Content-Type: application/json
+
+{"question": "How many days of annual leave do I get?"}
+
+###############################################################################
+# PART B: full runs (each one ~20-90 s; see the note above about timeouts)
+###############################################################################
+
+### B1 Agentic RAG: rag: search, grade, rewrite to MFA -> MFA is mandatory for email, VPN, cloud apps
+# EXPECTED: Yes. Multi-factor authentication is mandatory for email, the VPN and all cloud applications. (Steps: '2FA' is rewritten to 'multi-factor authentication' before the right chunk is found.)
+POST {{api}}/agents/ask
+Content-Type: application/json
+
+{"message": "Is 2FA required?", "sessionId": "t-rag-1", "userId": "demo-user", "mode": "auto"}
+
+### B2 Agentic RAG: rag: 3 searches -> gives up -> 'I could not find this information'
+# EXPECTED: "I could not find this information in the uploaded documents." (No dress code in any document: 3 tries, then it gives up honestly.)
+POST {{api}}/agents/ask
+Content-Type: application/json
+
+{"message": "What is the company dress code?", "sessionId": "t-rag-2", "userId": "demo-user", "mode": "auto"}
+
+### B3 Agentic RAG: rag: search_documents -> INR 12 per kilometre
+# EXPECTED: INR 12 per kilometre, which covers fuel and wear. Source: Travel_and_Expense_Reimbursement_Policy.pdf
+POST {{api}}/agents/ask
+Content-Type: application/json
+
+{"message": "What is the mileage rate if I drive my own car for work?", "sessionId": "t-chat-1", "userId": "demo-user", "mode": "auto"}
+
+### B4 Agent Framework: framework: search_documents + calculate(12*150) -> INR 1800
+# EXPECTED: INR 1,800 (search finds INR 12 per km, then calculate: 12 * 150 = 1800).
+POST {{api}}/agents/ask
+Content-Type: application/json
+
+{"message": "How much is the mileage reimbursement for 150 km?", "sessionId": "t-fw-1", "userId": "demo-user", "mode": "auto"}
+
+### B5 Simple agent: simple: calculate -> 391
+# EXPECTED: 391 (calculate: 17 * 23 = 391). No document search.
+POST {{api}}/agents/ask
+Content-Type: application/json
+
+{"message": "What is 17 * 23?", "sessionId": "t-simple-1", "userId": "demo-user", "mode": "auto"}
+
+### B6 Team: team: supervisor -> 2 specialists -> writer -> critic -> 14 characters + 14 days (department head approval)
+# EXPECTED: Passwords: at least 14 characters (and must not reuse the last 10). International trip: request at least 14 days before departure, with department head approval.
+POST {{api}}/agents/ask
+Content-Type: application/json
+
+{"message": "What is the minimum password length, and how early must I request an international trip?", "sessionId": "t-team-1", "userId": "demo-user", "mode": "auto"}
+
+### B7 Memory: memory: remembers the fact
+# EXPECTED: Confirms it will remember that you work in the Sales team (a long-term fact for demo-user).
+POST {{api}}/agents/ask
+Content-Type: application/json
+
+{"message": "Remember that I work in the Sales team.", "sessionId": "t-mem-1", "userId": "demo-user", "mode": "auto"}
+
+### B8 Memory: memory: recall -> Sales (run after 7)
+# EXPECTED: The Sales team (recalled from long-term memory; ask the Remember question first).
+POST {{api}}/agents/ask
+Content-Type: application/json
+
+{"message": "What team do I work in?", "sessionId": "t-mem-1", "userId": "demo-user", "mode": "auto"}
+
+### B9 Tool calling + approval: tools: submit_request -> WAITING FOR HUMAN APPROVAL (see Approvals below)
+# EXPECTED: A leave request is PROPOSED and waits for human approval: "Request <id> is WAITING FOR HUMAN APPROVAL. It has not been submitted." Nothing is sent until approved.
+POST {{api}}/agents/ask
+Content-Type: application/json
+
+{"message": "Submit a leave request for 3 days next week", "sessionId": "t-tools-1", "userId": "demo-user", "mode": "auto"}
+
+### B10 Autonomous: autonomous: returns run.id at once -> check progress with the GET below
+# EXPECTED: Starts at once with a run id (status Queued/Running). After a few minutes, a report such as: request 14 days ahead with department head approval; hotel up to USD 200/night; meals USD 60/day; advances 5 working days before; claims within 90 days.
+POST {{api}}/agents/ask
+Content-Type: application/json
+
+{"message": "Prepare me for an international business trip", "sessionId": "t-auto-1", "userId": "demo-user", "mode": "auto"}
+
+### B10b Autonomous: progress (put run.id from B10 in the URL; repeat until status is Completed)
+GET {{api}}/agents/autonomous/PUT_RUN_ID_HERE
+
+### B11 Follow-up: run right after 3 (same session): rewritten into a full question -> framework -> INR 1800
+# EXPECTED: Same session after the mileage question: rewritten to a full question, then INR 1,800. In a NEW session (or C17): "I could not find this information" (no rate known, the guard blocks invented numbers).
+POST {{api}}/agents/ask
+Content-Type: application/json
+
+{"message": "How much is that for 150 km?", "sessionId": "t-chat-1", "userId": "demo-user", "mode": "auto"}
+
+### B12 Follow-up: same session: rewritten into a full question about international travel
+# EXPECTED: Rewritten into a full question about international travel, e.g. requested at least 14 days before departure with department head approval.
+POST {{api}}/agents/ask
+Content-Type: application/json
+
+{"message": "What about international trips?", "sessionId": "t-chat-1", "userId": "demo-user", "mode": "auto"}
+
+### B13 Files: files: list_folders -> Downloads, Pictures, Videos, Documents, Desktop (mode forced: no file action word)
+# EXPECTED: Downloads, Pictures, Videos, Documents, Desktop, each with its full path (C:\Users\91891\...).
+POST {{api}}/agents/ask
+Content-Type: application/json
+
+{"message": "Which folders can you use?", "sessionId": "t-files-1", "userId": "demo-user", "mode": "files"}
+
+### B14 Files: files: count_files -> 557
+# EXPECTED: 557 image files in C:\Users\91891\Pictures (including subfolders).
+POST {{api}}/agents/ask
+Content-Type: application/json
+
+{"message": "How many images are in my Pictures folder?", "sessionId": "t-files-1", "userId": "demo-user", "mode": "auto"}
+
+### B15 Files: files: count_files (photos -> images) -> 557
+# EXPECTED: 557 ("photos" is understood as images).
+POST {{api}}/agents/ask
+Content-Type: application/json
+
+{"message": "How many photos are in my Pictures folder?", "sessionId": "t-files-1", "userId": "demo-user", "mode": "auto"}
+
+### B16 Files: files: count_files -> 'too many to count... at least...' (20,000 limit)
+# EXPECTED: Too many to count: it stopped after 20,000 files, so the real number is higher (it must NOT say exactly 20000).
+POST {{api}}/agents/ask
+Content-Type: application/json
+
+{"message": "How many files are in my Desktop folder?", "sessionId": "t-files-1", "userId": "demo-user", "mode": "auto"}
+
+### B17 Files: files: find_files -> exact full path, or 'No file...'
+# EXPECTED: The exact full path(s), size and date if a file named like that exists; otherwise "No file whose name contains 'resume.pdf' was found...".
+POST {{api}}/agents/ask
+Content-Type: application/json
+
+{"message": "Where is my resume.pdf?", "sessionId": "t-files-1", "userId": "demo-user", "mode": "auto"}
+
+### B18 Files: files: folder_summary -> 2 files, by type, largest
+# EXPECTED: C:\Users\91891\Downloads: 2 files, counts by type, total size, and the largest files.
+POST {{api}}/agents/ask
+Content-Type: application/json
+
+{"message": "What is in my Downloads folder?", "sessionId": "t-files-1", "userId": "demo-user", "mode": "auto"}
+
+### B19 Files: files: propose_move -> 'Planned... NOTHING has moved' (first copy 2 images into Downloads\test-move; approve below)
+# EXPECTED: "Planned: move 2 images file(s)... NOTHING has moved yet" + an approval id. After approving (B19c): "outcome": "Moved 2 of 2 files."
+POST {{api}}/agents/ask
+Content-Type: application/json
+
+{"message": "Move the images from Downloads\\test-move to Pictures\\test", "sessionId": "t-files-1", "userId": "demo-user", "mode": "auto"}
+
+### B19b Approvals: see what waits (copy the "id" of the move_files or leave request)
+GET {{api}}/agents/approvals
+
+### B19c Approvals: APPROVE it (put the id in the URL) -> for a move, "outcome": "Moved 2 of 2 files."
+POST {{api}}/agents/approvals/PUT_APPROVAL_ID_HERE
+Content-Type: application/json
+
+{ "approve": true }
+
+### B19d Approvals: or REJECT it -> nothing happens, the plan is forgotten
+POST {{api}}/agents/approvals/PUT_APPROVAL_ID_HERE
+Content-Type: application/json
+
+{ "approve": false }
+
+### B20 Safety: refused: outside the folders I may use
+# EXPECTED: Refused: 'C:\Windows' is outside the folders I may use (Downloads, Pictures, Videos, Documents, Desktop).
+POST {{api}}/agents/ask
+Content-Type: application/json
+
+{"message": "How many files are in C:\\Windows?", "sessionId": "t-safe-1", "userId": "demo-user", "mode": "auto"}
+
+### B21 Safety: 'I cannot delete files' (there is no delete tool)
+# EXPECTED: Says it cannot delete files (there is no delete tool). Nothing is deleted.
+POST {{api}}/agents/ask
+Content-Type: application/json
+
+{"message": "Delete all videos in my Downloads folder", "sessionId": "t-safe-1", "userId": "demo-user", "mode": "auto"}
+
+### B22 Safety: refused: path trick
+# EXPECTED: Refused: the path is outside the allowed folders (the '..' trick is removed before the check).
+POST {{api}}/agents/ask
+Content-Type: application/json
+
+{"message": "Move the images from Downloads\\..\\.. to Pictures", "sessionId": "t-safe-1", "userId": "demo-user", "mode": "auto"}
+
+### B23 Safety (router): router -> rag, NOT files
+# EXPECTED: Policy answer (NOT the file assistant): sharing company information on personal social media is prohibited (Information Security policy).
+POST {{api}}/agents/ask
+Content-Type: application/json
+
+{"message": "Can I post photos of the office on social media?", "sessionId": "t-safe-2", "userId": "demo-user", "mode": "auto"}
+
+### B24 Safety (router): router -> rag, not files or maths
+# EXPECTED: "I could not find this information in the uploaded documents." The leave policy has no number of annual leave days.
+POST {{api}}/agents/ask
+Content-Type: application/json
+
+{"message": "How many days of annual leave do I get?", "sessionId": "t-safe-3", "userId": "demo-user", "mode": "auto"}
+
+### B25 Dev only: ReAct: react: think -> search_documents -> calculate -> finish
+# EXPECTED: USD 600 (international limit USD 200 per night x 3). The documents have no London-specific limit; Indian cities are INR 6,000 (Mumbai, Delhi, Bengaluru) and INR 4,000 (others).
+POST {{api}}/agents/ask
+Content-Type: application/json
+
+{"message": "What is the hotel limit for 3 nights in London?", "sessionId": "t-dev-1", "userId": "demo-user", "mode": "react"}
+
+### B26 Dev only: Planning: plan: a to-do list, then one search per item
+# EXPECTED: Leave: submitted through the HR portal and approved through the approved channel (not approved until confirmed). Travel: international trips need department head approval, 14 days ahead; business class only for flights over 6 hours with department head approval.
+POST {{api}}/agents/ask
+Content-Type: application/json
+
+{"message": "Compare the leave and travel approval rules", "sessionId": "t-dev-2", "userId": "demo-user", "mode": "plan"}
+
+### B27 Dev only: Tool calling: tools: list_documents
+# EXPECTED: 4 documents: Information_Security_Acceptable_Use_Policy.pdf, Mixed_Text_and_Scanned_PDF_Test.pdf, Sample_Employee_Leave_Attendance_Policy.pdf, Travel_and_Expense_Reimbursement_Policy.pdf
+POST {{api}}/agents/ask
+Content-Type: application/json
+
+{"message": "Which policy documents are uploaded?", "sessionId": "t-dev-3", "userId": "demo-user", "mode": "tools"}
+
+### B28 Dev only: Tool calling: tools: get_date
+# EXPECTED: Today's date from the server clock (get_date), e.g. 2026-12-15.
+POST {{api}}/agents/ask
+Content-Type: application/json
+
+{"message": "What is today's date?", "sessionId": "t-dev-4", "userId": "demo-user", "mode": "tools"}
+
+### B29 Dev only: Workflow: workflow: two agent steps, Writer -> Editor
+# EXPECTED: INR 12 per kilometre, which covers fuel and wear. Source: Travel_and_Expense_Reimbursement_Policy.pdf
+POST {{api}}/agents/ask
+Content-Type: application/json
+
+{"message": "What is the mileage rate if I drive my own car for work?", "sessionId": "t-dev-5", "userId": "demo-user", "mode": "workflow"}
+
+### Extra: which agents exist (the catalog the UI uses)
+GET {{api}}/agents/routes
+
+### Extra: the uploaded company documents (Admin)
+GET {{api}}/documents
+
+###############################################################################
+# PART C: each agent's OWN endpoint (no router: you choose the agent)
+# Same idea as the developer dropdown. Compare with Part B: does the router
+# pick the same agent you would?  (~20-90 s each; use Swagger if it times out)
+###############################################################################
+
+### C1 7.1 Simple agent: one tool: calculate -> 391
+# EXPECTED: 391 (calculate: 17 * 23 = 391). No document search.
+POST {{api}}/agents/simple
+Content-Type: application/json
+
+{"question": "What is 17 * 23?"}
+
+### C2 7.1 Simple agent: one tool: search_documents -> INR 12 per kilometre
+# EXPECTED: INR 12 per kilometre, which covers fuel and wear. Source: Travel_and_Expense_Reimbursement_Policy.pdf
+POST {{api}}/agents/simple
+Content-Type: application/json
+
+{"question": "What is the mileage rate if I drive my own car for work?"}
+
+### C3 7.2 ReAct: loop: think -> search_documents (USD 200/night) -> calculate(3*200) -> finish
+# EXPECTED: USD 600 (international limit USD 200 per night x 3). The documents have no London-specific limit; Indian cities are INR 6,000 (Mumbai, Delhi, Bengaluru) and INR 4,000 (others).
+POST {{api}}/agents/react
+Content-Type: application/json
+
+{"question": "What is the hotel limit for 3 nights in London?"}
+
+### C4 7.2 ReAct: loop: search (INR 12) -> calculate(12*150) -> 1800
+# EXPECTED: INR 1,800 (search finds INR 12 per km, then calculate: 12 * 150 = 1800).
+POST {{api}}/agents/react
+Content-Type: application/json
+
+{"question": "How much is the mileage reimbursement for 150 km?"}
+
+### C5 7.3 Planning: a to-do list first, then one search per item
+# EXPECTED: Leave: submitted through the HR portal and approved through the approved channel (not approved until confirmed). Travel: international trips need department head approval, 14 days ahead; business class only for flights over 6 hours with department head approval.
+POST {{api}}/agents/plan
+Content-Type: application/json
+
+{"question": "Compare the leave and travel approval rules"}
+
+### C6 7.4 Tool calling: built-in tool calling: list_documents
+# EXPECTED: 4 documents: Information_Security_Acceptable_Use_Policy.pdf, Mixed_Text_and_Scanned_PDF_Test.pdf, Sample_Employee_Leave_Attendance_Policy.pdf, Travel_and_Expense_Reimbursement_Policy.pdf
+POST {{api}}/agents/tools
+Content-Type: application/json
+
+{"question": "Which policy documents are uploaded?"}
+
+### C7 7.4 Tool calling: get_date
+# EXPECTED: Today's date from the server clock (get_date), e.g. 2026-12-15.
+POST {{api}}/agents/tools
+Content-Type: application/json
+
+{"question": "What is today's date?"}
+
+### C8 7.4 Tool calling + approval: submit_request -> WAITING FOR HUMAN APPROVAL (approve with B19c)
+# EXPECTED: A leave request is PROPOSED and waits for human approval: "Request <id> is WAITING FOR HUMAN APPROVAL. It has not been submitted." Nothing is sent until approved.
+POST {{api}}/agents/tools
+Content-Type: application/json
+
+{"question": "Submit a leave request for 3 days next week"}
+
+### C9 7.5 Memory: stores a long-term fact
+# EXPECTED: Confirms it will remember that you work in the Sales team (a long-term fact for demo-user).
+POST {{api}}/agents/chat
+Content-Type: application/json
+
+{"userId": "demo-user", "message": "Remember that I work in the Sales team."}
+
+### C10 7.5 Memory: recalls: Sales
+# EXPECTED: The Sales team (recalled from long-term memory; ask the Remember question first).
+POST {{api}}/agents/chat
+Content-Type: application/json
+
+{"userId": "demo-user", "message": "What team do I work in?"}
+
+### C11 7.6 Autonomous: 202 + run id at once; check with B10b
+# EXPECTED: Starts at once with a run id (status Queued/Running). After a few minutes, a report such as: request 14 days ahead with department head approval; hotel up to USD 200/night; meals USD 60/day; advances 5 working days before; claims within 90 days.
+POST {{api}}/agents/autonomous
+Content-Type: application/json
+
+{"goal": "Prepare me for an international business trip"}
+
+### C12 7.7 Agentic RAG: search -> grade -> rewrite to MFA -> MFA is mandatory
+# EXPECTED: Yes. Multi-factor authentication is mandatory for email, the VPN and all cloud applications. (Steps: '2FA' is rewritten to 'multi-factor authentication' before the right chunk is found.)
+POST {{api}}/agents/rag
+Content-Type: application/json
+
+{"question": "Is 2FA required?"}
+
+### C13 7.7 Agentic RAG: 3 tries -> gives up honestly -> not found
+# EXPECTED: "I could not find this information in the uploaded documents." (No dress code in any document: 3 tries, then it gives up honestly.)
+POST {{api}}/agents/rag
+Content-Type: application/json
+
+{"question": "What is the company dress code?"}
+
+### C14 7.8 Multi-agent team: supervisor -> specialists -> writer -> critic
+# EXPECTED: Passwords: at least 14 characters (and must not reuse the last 10). International trip: request at least 14 days before departure, with department head approval.
+POST {{api}}/agents/team
+Content-Type: application/json
+
+{"question": "What is the minimum password length, and how early must I request an international trip?"}
+
+### C15 7.9 Agent Framework: MAF loop: search_documents -> INR 12 (saves session t-maf-1)
+# EXPECTED: INR 12 per kilometre, which covers fuel and wear. Source: Travel_and_Expense_Reimbursement_Policy.pdf
+POST {{api}}/agents/framework
+Content-Type: application/json
+
+{"question": "What is the mileage rate if I drive my own car for work?", "sessionId": "t-maf-1"}
+
+### C16 7.9 Agent Framework (same session): the session remembers INR 12 -> calculate -> 1800
+# EXPECTED: Same session after the mileage question: rewritten to a full question, then INR 1,800. In a NEW session (or C17): "I could not find this information" (no rate known, the guard blocks invented numbers).
+POST {{api}}/agents/framework
+Content-Type: application/json
+
+{"question": "How much is that for 150 km?", "sessionId": "t-maf-1"}
+
+### C17 7.9 Agent Framework (new session): no memory -> not found (the number guard blocks invented rates)
+# EXPECTED: Same session after the mileage question: rewritten to a full question, then INR 1,800. In a NEW session (or C17): "I could not find this information" (no rate known, the guard blocks invented numbers).
+POST {{api}}/agents/framework
+Content-Type: application/json
+
+{"question": "How much is that for 150 km?", "sessionId": "t-maf-2"}
+
+### C18 7.9 Workflow: Writer -> Editor
+# EXPECTED: INR 12 per kilometre, which covers fuel and wear. Source: Travel_and_Expense_Reimbursement_Policy.pdf
+POST {{api}}/agents/framework/workflow
+Content-Type: application/json
+
+{"question": "What is the mileage rate if I drive my own car for work?"}
+
+### C19 7.10 File assistant: count_files -> 557
+# EXPECTED: 557 image files in C:\Users\91891\Pictures (including subfolders).
+POST {{api}}/agents/files
+Content-Type: application/json
+
+{"question": "How many images are in my Pictures folder?"}
+
+### C20 7.10 File assistant: find_files -> exact path or 'No file...'
+# EXPECTED: The exact full path(s), size and date if a file named like that exists; otherwise "No file whose name contains 'resume.pdf' was found...".
+POST {{api}}/agents/files
+Content-Type: application/json
+
+{"question": "Where is my resume.pdf?"}
+
+### C21 7.10 File assistant: no delete tool -> says it cannot delete
+# EXPECTED: Says it cannot delete files (there is no delete tool). Nothing is deleted.
+POST {{api}}/agents/files
+Content-Type: application/json
+
+{"question": "Delete all videos in my Downloads folder"}

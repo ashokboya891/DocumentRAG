@@ -186,10 +186,48 @@ public class AgentTools : IAgentToolSource
 
         if (relevant)
         {
-            return result.Context;
+            return KeepProvenChunks(result.Context);
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// Keeps only the chunks that contain the grader's proof sentence.
+    /// Unrelated chunks are noise: with them, a 3B writer answered "not found" although the proof
+    /// ("For international travel the limit is USD 200 per night") was right there.
+    /// </summary>
+    private List<RetrievedChunk> KeepProvenChunks(List<RetrievedChunk> chunks)
+    {
+        var proof = _grader.LastProof;
+
+        if (string.IsNullOrWhiteSpace(proof))
+        {
+            return chunks;
+        }
+
+        var proven = new List<RetrievedChunk>();
+
+        foreach (var chunk in chunks)
+        {
+            if (PassageGrader.IsQuoteFrom(proof, chunk.Text))
+            {
+                proven.Add(chunk);
+            }
+        }
+
+        // The proof was checked against all chunks together; if no single chunk holds it, keep them all.
+        if (proven.Count == 0)
+        {
+            return chunks;
+        }
+
+        if (proven.Count < chunks.Count)
+        {
+            _run.Step("filter", $"Kept {proven.Count} of {chunks.Count} passages: the ones that contain the proof");
+        }
+
+        return proven;
     }
 
     [Description("Lists the names of the uploaded policy documents.")]

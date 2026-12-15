@@ -1603,6 +1603,96 @@ They create a **temporary folder** with a few files and check: counting by type;
 - A planned move waits **in memory**: restarting the app before approving loses it (ask again).
 - The folders are fixed in settings. A real product would let each user choose, after logging in.
 
+### Lesson learned: the "London" bug (a safety rule that was too strict) ⭐
+
+#### L1.1 What happened (2026-12-15, C3 in `ollama-test.http`)
+Question: *"What is the hotel limit for 3 nights in London?"* (`POST /agents/react`)
+
+| Step | What happened | OK? |
+|---|---|---|
+| 2 grade | Found "For international travel the limit is USD 200 per night" | ✅ |
+| 5 tool | `calculate(200 * 3)` → 600 | ✅ |
+| 6 thought | "The total hotel limit for 3 nights in London is USD 600" | ✅ |
+| 7 answer | **"I could not find this information in the uploaded documents."** | ❌ |
+
+The agent found the right answer, and then the last step threw it away.
+
+#### L1.2 Why
+The ReAct agent has two parts:
+1. **The worker** (the loop): it thinks, uses tools and writes in the notebook. It did everything right.
+2. **The writer** (`AgentWriter.cs`, called at `ReActAgent.cs` line 132): a separate LLM call that gets **only the facts** (tool results), **not** the worker's thoughts. That's on purpose: thoughts can be invented, tool results can't.
+
+The writer's rule was "use ONLY the facts; if they don't answer, say *not found*". The facts never say the word **"London"**. The small 3b model didn't link London to "international travel", so it obeyed the rule and said "not found".
+
+**Analogy:** my assistant hands a strict clerk a page saying "abroad: USD 200/night". I ask the clerk, "London?" The clerk says, "This page doesn't mention London." That's true but useless.
+
+#### L1.3 The fix, attempt 1: a better prompt rule (FAILED)
+I added one rule **with an example** to the writer's prompt (`AgentWriter.cs` line 12):
+> A general rule covers the specific case it is about. Example: a city outside India (London, Dubai) falls under the "international travel" rule.
+
+I re-ran it and still got "not found". Then Claude sent the writer's prompt **straight to Ollama** (a Python script, without the app) and tried 4 wordings. **All 4 said "not found"**, even with only the one hotel chunk as facts and even with a "Key fact:" line on top. The 3b model **won't make the London → international link by itself**, however the rule is worded.
+
+#### L1.4 The fix, attempt 2: give the writer the worker's draft (WORKS)
+The worker had already made the link ("The total … in London is USD 600"). So the writer now also receives the worker's **last thought** as a **"Researcher's draft"**, with the rule: *"It is NOT a fact: keep it only if the facts support it, fix it if not."*
+- `ReActAgent.cs` line 93 remembers `lastThought`; line 136 passes it to `WriteAsync`.
+- `AgentWriter.cs` line 36: a new optional `draft` parameter; line 49 puts it in the prompt.
+
+Tested directly on Ollama:
+
+| Test | Result |
+|---|---|
+| London, with the draft "USD 600" | ✅ "for international travel … USD 200 per night. Since London is outside India, this rule applies … USD 600" |
+| London, with a **wrong** draft "USD 350 → 1050" | ✅ It **corrected** it to 200 × 3 = 600 |
+| Dress code, with a draft | ✅ Still "not found" |
+
+**Why it's safe:** the draft is **not evidence**. The number guard (`_run.Guard`) still checks every number against the facts only, so an invented number in the draft is still blocked.
+
+**Why it helps:** *checking* a link is easier than *finding* it. A small model can confirm "London is outside India, so the international rule applies" when the draft shows it, but it doesn't think of it alone.
+
+**But in the app it still said "not found".** That test used only 1 chunk. Claude put a small logging proxy between the app and Ollama to capture the **real** writer prompt. The search had returned **3 chunks**; only [1] is about hotels, while [2] (personal leave, travel safety) and [3] (claims, advances, credit card) are noise. Replaying that exact prompt:
+
+| Variant | Result |
+|---|---|
+| Exact prompt (3 chunks + draft) | ❌ not found (twice, so it's not bad luck) |
+| Only chunk [1] + draft | ✅ USD 600, "rule used: international travel" |
+| Draft placed BEFORE the facts | ✅ USD 600, **but** it copied a wrong draft (USD 1050) and invented a dress code ("business casual") → **rejected, unsafe** |
+| Only chunk [1], wrong draft (USD 350) | ✅ refused ("not found"): safe |
+| Only chunk [1], fake dress-code draft | ✅ "not found": safe |
+
+#### L1.4b The fix, attempt 3: remove the noise (`AgentTools.cs`, `KeepProvenChunks`)
+The grader already proves **which sentence** answers the question. Now the search keeps **only the chunks that contain that proof** and drops the rest (a `filter` step shows "Kept 1 of 3 passages"). Less noise means the small writer sees the rule clearly. If no single chunk contains the proof, all chunks are kept, as before.
+
+**Confirmed in the app (2026-12-15, my run of C3):** step 3 `filter` "Kept 1 of 3 passages"; the writer saw 207 words instead of 548; answer: *"For international travel, the hotel limit is USD 200 per night. Since London is outside India, we use the international travel rule … USD 600"*, with source [1]. Total 49 s (it was 95 s, because a shorter prompt is faster too).
+
+#### L1.5 The lesson
+- Too **strict** a safety rule → **false "not found"**. Too **loose** → **invented answers**. Tuning a prompt means finding the balance between the two.
+- **A prompt rule isn't always enough for a small model.** Test the prompt alone, outside the app, with a few variants: it's faster and shows whether wording can fix it at all.
+- If wording can't fix it, change **what the model is given**: a draft to check (checking is easier than finding), and **less noise** (only the proven chunk).
+- **Test with the REAL prompt.** My first test used 1 clean chunk and passed; the app sent 3 chunks and failed. Capture what the app really sends before trusting a test.
+- **Where you put things matters.** Draft before the facts = the model copies it (unsafe). Draft after the facts = the model checks it.
+- Throwing away the worker's thoughts (to stop invention) also threw away its good reasoning. Fix: give the reasoning back as a **draft**, not as a **fact**, and keep the C# guard.
+- **Read the steps, not only the answer.** The steps showed exactly which part failed (the writer, not the search or the maths).
+- Expected outputs in `ollama-test.http` (`# EXPECTED:` lines) are what made me notice the bug.
+
+### Review: ChatGPT's suggestion for the 7.8 critic
+
+**The suggestion:** (1) the critic should check the answer against the **original passages**, not only the specialists' reports; (2) add a **revision loop**, so that when the critic rejects a draft, its feedback goes back to the writer, which tries again.
+
+**How my code works today** (`MultiAgentTeam.cs`):
+- Each specialist's report is written from its own passages (line 89), and the number guard checks it against those passages. So the reports are **not blindly trusted**: numbers are already checked.
+- The critic (line 120) compares the merged draft with the **reports**.
+- If the critic rejects, C# **falls back to the plain reports** (line 151). The critic's feedback is logged but never used to fix anything.
+- With only 1 report there's no critic at all (line 104).
+
+**Verdict:**
+
+| Idea | Valid? | Why |
+|---|---|---|
+| Check against the passages | **Partly** | True that a wrong report can pass. The guard checks only **numbers**; a wrong *word* fact ("manager approval" instead of "department head") can slip through. But 3 specialists × 5 passages is a long prompt, and a 3b model gets **worse** with long prompts on a 4096-token limit. Cheaper middle way: give the critic only the **graded proof sentences** (short and already verified), not the full passages. |
+| Revision loop | **Yes, as a lesson** | This is the well-known "evaluator–optimizer" (reflection) pattern: the critic's feedback actually changes the answer. Rules: **max 1 revision**, critic checks again, and **keep the plain-reports fallback** if it's still rejected. Cost: 2 more LLM calls (+20–40 s on my laptop). Risk: a 3b critic is sometimes wrong, and a "fix" based on wrong feedback can make the answer worse. |
+
+**Conclusion:** both ideas are sound designs. The current fallback is already **safe**; the change would make it **smarter**, not safer. Worth building as a learning step **after the Python plan**, without touching the supervisor, specialists or search (only step 4 in `RunAsync`). Measure it: run B26–B28 / C15 before and after, and keep it only if answers really get better.
+
 ---
 
 ## Part 3: Quick revision (read before sleep)
@@ -1637,11 +1727,13 @@ They create a **temporary folder** with a few files and check: counting by type;
 
 18. File assistant (7.10): a real agent on my real files: count, find the exact path, summarise, move. Moves are only PLANS until a person approves. Safety in C#: 5 allowed folders, no delete tool, no overwrite, run once. A prompt is a request; C# is a rule.
 
+19. The London bug: the agent found USD 200 × 3 = 600, but the WRITER (which sees only the facts, not the thoughts) said "not found", because "London" isn't in the facts. Too strict → false "not found"; too loose → invented answers. A prompt rule + an example did NOT fix it (tested 4 wordings straight on Ollama). Fix part 1: give the writer the worker's last thought as a "researcher's draft" to CHECK (not a fact, placed AFTER the facts). Fix part 2: the real prompt had 3 chunks, 2 of them noise, so the search now keeps only the chunk holding the grader's proof. Test with the REAL prompt. The number guard still checks against the facts only. Read the steps to find which part failed.
+
 ## Part 4: Open questions for later
 
 - Lesson 7.9: run the breakpoint tours (7.9.5) when fresh; quick-check questions not answered yet.
 
-- Lesson 7.8: build real specialists (role prompt + own documents + C# keyword routing check), and put the claim-by-claim critic (Call C) into `MultiAgentTeam.cs`.
+- Lesson 7.8: build real specialists (role prompt + own documents + C# keyword routing check), and put the claim-by-claim critic (Call C) into `MultiAgentTeam.cs`. Then the ChatGPT idea (see "Review: ChatGPT's suggestion"): critic checks the graded proof sentences + 1 revision loop, keep the fallback, measure before/after.
 
 - Lesson 5: look again at line 93 → `messages` → the user message, and see "Sources… Question…" with my own eyes.
 - Lesson 6: run Round 3 by hand in `ollama-test.http` (it was blocked by the GPU memory error).

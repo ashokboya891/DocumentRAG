@@ -521,6 +521,7 @@ public class AgentTests
     [InlineData("How many images are in my Downloads folder?", "files")]
     [InlineData("Where is my resume.pdf?", "files")]
     [InlineData("Move the videos from Downloads to Videos", "files")]
+    [InlineData("Delete all videos in my Downloads folder", "files")]
     [InlineData("Can I post photos of the office on social media?", "rag")]
     [InlineData("How many days of annual leave do I get?", "rag")]
     public void Router_PicksTheRightAgent(string question, string expected)

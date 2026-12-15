@@ -189,6 +189,15 @@ public class AgentsController : ControllerBase
         return await Run(() => service.WorkflowAsync(request.Question, ct), ct);
     }
 
+    // ---------------- 7.10 File assistant ----------------
+
+    /// <summary>Count, find, summarise and PROPOSE moves in the allowed folders (moves need approval).</summary>
+    [HttpPost("files")]
+    public async Task<ActionResult<AgentResult>> Files(AgentQuestion request, [FromServices] FileAgent agent, CancellationToken ct)
+    {
+        return await Run(() => agent.RunAsync(request.Question, ct), ct);
+    }
+
     // ---------------- The front door: one endpoint for every question ----------------
 
     /// <summary>Every agent the router can choose, with when to use it.</summary>
