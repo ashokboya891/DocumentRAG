@@ -54,7 +54,9 @@ public class ReActAgent
             {{{_tools.Describe()}}}
             - finish: use it when the observations contain everything needed to answer.
             Rules: first search for any company rule or amount. Use calculate for arithmetic.
-            Use one fact per search. Never repeat a step. Never invent numbers.
+            Use one fact per search, with the key words of that part of the question.
+            Look up only what the question asks; never add questions of your own.
+            Never repeat a step. Never invent numbers.
             Reply with JSON only:
             {"thought": "<one sentence>", "action": "<tool name or finish>", "arguments": {"<parameter>": "<value>"}}
             """;
@@ -133,7 +135,18 @@ public class ReActAgent
         }
 
         // Write the final answer from the evidence the tools collected.
-        var answer = await _writer.WriteAsync(question, _run.Evidence, ct, lastThought);
+        // The draft is only a hint. A thought with a number no tool found (e.g. an invented exchange
+        // rate, "4920 INR") is dropped: the writer would repeat it and the guard would block everything.
+        var draft = lastThought;
+        var inventedNumbers = AgentGuard.UnsupportedNumbers(draft, question, _run.Evidence, _run.Known);
+
+        if (draft.Length > 0 && inventedNumbers.Count > 0)
+        {
+            _run.Step("draft", $"Not used: {string.Join(", ", inventedNumbers)} came from no tool", draft);
+            draft = "";
+        }
+
+        var answer = await _writer.WriteAsync(question, _run.Evidence, ct, draft);
         return _run.Finish("7.2 ReAct", answer);
     }
 }

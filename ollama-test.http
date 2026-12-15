@@ -905,3 +905,60 @@ POST {{api}}/agents/files
 Content-Type: application/json
 
 {"question": "Delete all videos in my Downloads folder"}
+
+
+#############################################################
+# PART D: does the "keep only proven chunks" filter drop a needed fact?
+#
+# The filter (AgentTools.cs, KeepProvenChunks) keeps only the chunk that
+# contains the grader's ONE proof sentence. Risk: ONE search that needs TWO
+# facts from DIFFERENT chunks loses the second fact.
+#
+# Where the travel facts live (Travel_and_Expense_Reimbursement_Policy.pdf):
+#   chunk 0: international trip -> department head approval, 14 days before
+#   chunk 1: hotel USD 200/night (international), meals USD 60/day
+#   chunk 2: receipt needed above INR 500
+#   chunk 3: travel advance -> at least 5 working days before departure
+#
+# How to read the result (Swagger, look at "steps"):
+#   PASS = the answer has BOTH facts.
+#   FILTER BUG = a "filter" step says "Kept 1 of 3" AND the answer misses
+#                the 2nd fact (or says it is missing).
+#   Not the filter = no "filter" step, but a fact is still missing
+#                (then search or the writer lost it, not the filter).
+#############################################################
+
+### D1 Team (one search per specialist): hotel (chunk 1) + advance (chunk 3)
+# EXPECTED: hotel USD 200 per night AND advance at least 5 working days before departure. Risk case: watch for a "filter" step.
+POST {{api}}/agents/team
+Content-Type: application/json
+
+{"question": "For a trip to London, what is the hotel limit per night and how many days before departure must I request a travel advance?"}
+
+### D2 Planning: same question (the plan may split it into 2 searches, then it is safe)
+# EXPECTED: USD 200 per night AND at least 5 working days. Count the search_documents steps: 1 search = risk case, 2 = safe.
+POST {{api}}/agents/plan
+Content-Type: application/json
+
+{"question": "For a trip to London, what is the hotel limit per night and how many days before departure must I request a travel advance?"}
+
+### D3 ReAct: same question (CONTROL: it searches one fact at a time, so it should pass)
+# EXPECTED: USD 200 per night AND at least 5 working days.
+POST {{api}}/agents/react
+Content-Type: application/json
+
+{"question": "For a trip to London, what is the hotel limit per night and how many days before departure must I request a travel advance?"}
+
+### D4 Two facts in the SAME chunk (chunk 1): the filter must keep it
+# EXPECTED: hotel USD 200 per night AND meals USD 60 per day. Should pass even with a filter step.
+POST {{api}}/agents/team
+Content-Type: application/json
+
+{"question": "What are the hotel limit and the daily meal allowance for international travel?"}
+
+### D5 Two facts in different chunks (0 and 2): approval time + receipts
+# EXPECTED: department head approval at least 14 days before departure AND a receipt for every expense above INR 500.
+POST {{api}}/agents/team
+Content-Type: application/json
+
+{"question": "How early must I get approval for an international trip, and when do I need a receipt?"}

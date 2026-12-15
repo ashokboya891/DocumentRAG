@@ -222,4 +222,18 @@ public class AgentLlm
 
         return JsonExtraction.TryDeserialize<T>(raw);
     }
+
+    /// <summary>
+    /// The JSON object as text, not converted to a class. For replies that need special reading,
+    /// e.g. a small model that writes the same key twice ({"tasks": [...], "tasks": [...]}).
+    /// </summary>
+    public async Task<string?> JsonTextAsync(string system, string prompt, CancellationToken ct, int maxTokens = 400)
+    {
+        _run.SpendLlmCall();
+
+        var options = CompletionOptions.Json(maxTokens) with { SystemPrompt = system };
+        var raw = await _chat.GenerateCompletionAsync(prompt, options, ct);
+
+        return JsonExtraction.ExtractObject(raw);
+    }
 }

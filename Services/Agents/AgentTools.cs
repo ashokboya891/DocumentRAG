@@ -1,4 +1,4 @@
-using System.ComponentModel;
+﻿using System.ComponentModel;
 using System.Globalization;
 using System.Text;
 using DocumentRAG.Models;
@@ -162,25 +162,17 @@ public class AgentTools : IAgentToolSource
 
         var passages = string.Join("\n\n", passageTexts);
 
-        // The same passages for the same question would only get the same verdict.
-        var gradeKey = passages;
-
-        if (_run.Question.Length == 0)
-        {
-            gradeKey = query + passages;
-        }
-
-        if (!_graded.Add(gradeKey))
+        // The same passages for the same search would only get the same verdict.
+        if (!_graded.Add(query + passages))
         {
             return null;
         }
 
+        // Judge the passages against what was SEARCHED, not the user's whole question.
+        // Against the whole question, "exchange rate USD INR" was "proved" by the sentence
+        // "international travel must be requested 14 days before departure" (score 0.91),
+        // because the question also asked about "days before departure".
         var questionForGrader = query;
-
-        if (_run.Question.Length > 0)
-        {
-            questionForGrader = _run.Question;
-        }
 
         var relevant = await _grader.IsRelevantAsync(questionForGrader, result.Retrieval.SearchQuery, passages, ct);
 
@@ -224,7 +216,18 @@ public class AgentTools : IAgentToolSource
 
         if (proven.Count < chunks.Count)
         {
-            _run.Step("filter", $"Kept {proven.Count} of {chunks.Count} passages: the ones that contain the proof");
+            // Name the dropped chunks, so a lost fact can be traced.
+            var dropped = new List<string>();
+
+            foreach (var chunk in chunks)
+            {
+                if (!proven.Contains(chunk))
+                {
+                    dropped.Add($"{chunk.FileName} chunk {chunk.ChunkIndex}");
+                }
+            }
+
+            _run.Step("filter", $"Kept {proven.Count} of {chunks.Count} passages: the ones that contain the proof", "Dropped: " + string.Join("; ", dropped));
         }
 
         return proven;

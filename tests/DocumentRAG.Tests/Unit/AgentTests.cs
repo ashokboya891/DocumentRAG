@@ -688,5 +688,31 @@ public class AgentTests
         // 4. A plan can only run once.
         Assert.Null(t.Moves.Execute(pending.Id));
     }
-}
 
+    [Fact]
+    public void Supervisor_KeepsEveryTask_WhenTheModelWritesTasksTwice()
+    {
+        // A real llama3.2:3b reply: the key "tasks" twice. A normal reader keeps only the last one.
+        var json = """
+            {"tasks": [{"agent": "travel", "question": "hotel limit per night"}],
+             "tasks": [{"agent": "travel", "question": "how many days before departure must I request a travel advance"}]}
+            """;
+
+        var tasks = MultiAgentTeam.ReadTasks(json);
+
+        Assert.Equal(2, tasks.Count);
+        Assert.Equal("hotel limit per night", tasks[0].Question);
+        Assert.Contains("travel advance", tasks[1].Question);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("not json")]
+    [InlineData("""{"tasks": "oops"}""")]
+    [InlineData("""{"tasks": [{"agent": "travel"}]}""")]
+    public void Supervisor_BrokenPlan_GivesNoTasks(string? json)
+    {
+        Assert.Empty(MultiAgentTeam.ReadTasks(json));
+    }
+}

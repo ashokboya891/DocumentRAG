@@ -1,4 +1,4 @@
-# My AI Learning Notes
+﻿# My AI Learning Notes
 
 One hour a day. One idea at a time. Read this before each session.
 
@@ -1663,6 +1663,39 @@ Tested directly on Ollama:
 The grader already proves **which sentence** answers the question. Now the search keeps **only the chunks that contain that proof** and drops the rest (a `filter` step shows "Kept 1 of 3 passages"). Less noise means the small writer sees the rule clearly. If no single chunk contains the proof, all chunks are kept, as before.
 
 **Confirmed in the app (2026-12-15, my run of C3):** step 3 `filter` "Kept 1 of 3 passages"; the writer saw 207 words instead of 548; answer: *"For international travel, the hotel limit is USD 200 per night. Since London is outside India, we use the international travel rule … USD 600"*, with source [1]. Total 49 s (it was 95 s, because a shorter prompt is faster too).
+
+#### L1.4c Part D tests: two facts in one question (2026-12-16)
+Question: *"For a trip to London, what is the hotel limit per night and how many days before departure must I request a travel advance?"* Right answer: **USD 200 per night; advance at least 5 working days**.
+
+**D3 ReAct gave "not found".** Like a student who got Q2 wrong and scribbled a made-up number in the margin, so the teacher failed the whole paper:
+1. Search "London travel policy" → the grader picked *"international travel must be requested **14 days** before departure"* (the **trip** rule) because it judged against the **whole question**, which contains "days before departure". The writer then used the trip rule for the **advance**. Wrong.
+2. The worker drifted off-topic: "convert the meal allowance to INR" (nobody asked), invented 1 USD = 82 INR. The calculator refused, but the note "4920 INR" stayed.
+3. That note became the writer's **draft**; the writer mentioned 4920; the guard saw a number from no document and blocked the **whole** answer.
+
+**D1 Team answered only the advance part.** The model's reply was `{"tasks": [hotel], "tasks": [advance]}`: the key **twice**. C#'s JSON reader keeps the **last** one, so the hotel task vanished without any error.
+
+| Fix | Where | What |
+|---|---|---|
+| A | `ReActAgent.cs` | A draft with a number no tool found is **not** passed to the writer (step `draft`: "Not used: …") |
+| B | `AgentTools.cs` | The grader judges a search against **what was searched**, not the whole question |
+| C | `AgentTools.cs` | The `filter` step lists the dropped chunks |
+| D | `MultiAgentTeam.cs` `ReadTasks` | Reads **every** `"tasks"` list (JsonDocument sees repeated keys); 1 task → the specialist gets the **whole** question |
+| + | prompts | ReAct: search with the key words of one part, never add own questions. (A writer rule for trip ≠ advance was tried and removed, see below.) |
+
+**Results after the fixes:** D3 ReAct ✅ "USD 200 per night … at least 5 working days". D1 Team found both facts but said "the travel advance part is missing". The cause was **my own new writer rule** ("…the trip rule is not the advance rule. Then say that part is missing."): the 3b model took "say that part is missing" as an order. Tested on Ollama: rule removed → answers both, but silently skips a missing part; softer rule *"Match each part of the question to the fact about that same thing (a trip request and a travel advance are different rules)"* → answers both, and says "not provided" when the advance chunk is absent. The softer rule went in and D1 passed in the app, **but the regression check broke C3** (London → "not found" again): "match each part to the fact about that same thing" made the model decide London ≠ international travel.
+
+So Claude tested every prompt variant on **4 cases at once** (straight on Ollama):
+
+| Variant | C3 London | D1 both facts | D1 no advance chunk | Dress code |
+|---|---|---|---|---|
+| "match each part" rule | ❌ | ✅ | ❌ | ✅ |
+| **no extra rule (chosen)** | ✅ | ✅ | ❌ | ✅ |
+| rule merged with the London rule | ✅ | ✅ | ❌ | ✅ |
+| "answer each part separately" | ✅ | ✅ | ❌ | ✅ |
+
+**Known limit:** when the advance chunk is **missing**, every wording uses the 14-days trip rule for the advance. A 3b writer can't reliably tell two similar rules apart. The real protection is the **search finding the right chunk** (fix B + one search per part), which D1 and D3 now do. So the extra rule was removed: same results, one rule fewer. **Confirmed in the app (2026-12-16):** C3 → USD 600 (57 s), D1 → USD 200 per night + 5 working days (38 s), C4 → INR 1,800, C13 → not found.
+
+**Lessons:** fixing one case with a prompt rule broke another case **twice**, so test every prompt change against a **small fixed set of cases** (here 4), never just the case being fixed; a small model can follow an *example* in a rule as if it were an *order*; some mistakes can't be fixed by wording, so fix them earlier (better search) instead; a JSON reader can lose data **silently** (repeated keys); an answer can look complete and still miss half the question; checking "relevant to the whole question" lets a sentence that fits one part pose as the answer to another part.
 
 #### L1.5 The lesson
 - Too **strict** a safety rule → **false "not found"**. Too **loose** → **invented answers**. Tuning a prompt means finding the balance between the two.

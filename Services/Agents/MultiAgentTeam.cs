@@ -1,3 +1,4 @@
+﻿using System.Text.Json;
 using DocumentRAG.Services.SemanticKernel;
 
 namespace DocumentRAG.Services.Agents;
@@ -32,15 +33,10 @@ public class MultiAgentTeam
         _run = run;
     }
 
-    private class Assignment
+    public class Assignment
     {
         public string Agent { get; set; } = "";
         public string Question { get; set; } = "";
-    }
-
-    private class Assignments
-    {
-        public List<Assignment>? Tasks { get; set; }
     }
 
     private class Review
@@ -179,29 +175,21 @@ public class MultiAgentTeam
             Reply with JSON only: {"tasks": [{"agent": "hr|it|travel", "question": "<that part of the question>"}]}
             """;
 
-        var plan = await _llm.JsonAsync<Assignments>(systemPrompt, $"Question: {question}", ct, 250);
+        var planJson = await _llm.JsonTextAsync(systemPrompt, $"Question: {question}", ct, 250);
 
         // Keep only tasks for specialists that exist, with a real question.
         var tasks = new List<Assignment>();
 
-        if (plan != null && plan.Tasks != null)
+        foreach (var task in ReadTasks(planJson))
         {
-            foreach (var task in plan.Tasks)
+            if (tasks.Count >= 3)
             {
-                if (tasks.Count >= 3)
-                {
-                    break;
-                }
+                break;
+            }
 
-                if (task.Agent == null || string.IsNullOrWhiteSpace(task.Question))
-                {
-                    continue;
-                }
-
-                if (Specialists.ContainsKey(task.Agent.Trim()))
-                {
-                    tasks.Add(task);
-                }
+            if (Specialists.ContainsKey(task.Agent))
+            {
+                tasks.Add(task);
             }
         }
 
@@ -209,6 +197,13 @@ public class MultiAgentTeam
         if (tasks.Count == 0)
         {
             tasks.Add(new Assignment { Agent = "hr", Question = question });
+        }
+
+        // One task = one specialist answers everything, so give it the user's WHOLE question.
+        // The model's copy can be cut short ("mileage rate"), and a missing part is never noticed.
+        if (tasks.Count == 1)
+        {
+            tasks[0].Question = question;
         }
 
         var taskLines = new List<string>();
@@ -220,5 +215,83 @@ public class MultiAgentTeam
 
         _run.Step("supervisor", string.Join(" | ", taskLines));
         return tasks;
+    }
+
+    /// <summary>
+    /// Reads every task in the supervisor's JSON. A 3B model sometimes writes the key twice:
+    /// {"tasks": [hotel part], "tasks": [advance part]}. A normal JSON reader keeps only the LAST one,
+    /// which silently dropped the hotel part. JsonDocument lists every property, so both are kept.
+    /// </summary>
+    public static List<Assignment> ReadTasks(string? json)
+    {
+        var tasks = new List<Assignment>();
+
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return tasks;
+        }
+
+        JsonDocument document;
+
+        try
+        {
+            document = JsonDocument.Parse(json);
+        }
+        catch (JsonException)
+        {
+            return tasks;
+        }
+
+        using (document)
+        {
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return tasks;
+            }
+
+            foreach (var property in document.RootElement.EnumerateObject())
+            {
+                if (!property.Name.Equals("tasks", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (property.Value.ValueKind != JsonValueKind.Array)
+                {
+                    continue;
+                }
+
+                foreach (var item in property.Value.EnumerateArray())
+                {
+                    var agent = ReadText(item, "agent");
+                    var part = ReadText(item, "question");
+
+                    if (agent.Length > 0 && part.Length > 0)
+                    {
+                        tasks.Add(new Assignment { Agent = agent, Question = part });
+                    }
+                }
+            }
+        }
+
+        return tasks;
+    }
+
+    private static string ReadText(JsonElement item, string name)
+    {
+        if (item.ValueKind != JsonValueKind.Object)
+        {
+            return "";
+        }
+
+        foreach (var property in item.EnumerateObject())
+        {
+            if (property.Name.Equals(name, StringComparison.OrdinalIgnoreCase) && property.Value.ValueKind == JsonValueKind.String)
+            {
+                return (property.Value.GetString() ?? "").Trim();
+            }
+        }
+
+        return "";
     }
 }
