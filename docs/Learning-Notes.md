@@ -1697,6 +1697,10 @@ So Claude tested every prompt variant on **4 cases at once** (straight on Ollama
 
 **Lessons:** fixing one case with a prompt rule broke another case **twice**, so test every prompt change against a **small fixed set of cases** (here 4), never just the case being fixed; a small model can follow an *example* in a rule as if it were an *order*; some mistakes can't be fixed by wording, so fix them earlier (better search) instead; a JSON reader can lose data **silently** (repeated keys); an answer can look complete and still miss half the question; checking "relevant to the whole question" lets a sentence that fits one part pose as the answer to another part.
 
+#### L1.4d Same bug, different tool: "What is today's date?" (C7)
+`get_date` returned the bare text `Wednesday, 2026-12-16`. The writer saw no word "today" and answered "not found", exactly like London. Fix in `AgentTools.cs` `GetDate`: the tool result now **names what it is**: `Today is Wednesday, 2026-12-16.` (and for 7 days: `Today is …. The date 7 days from today is …`). Tested on Ollama: "today" ✅; "7 days from today" ✅ with that wording, but with "… is 7 days from today (today is …)" the writer added 7 days **again** (12-30), so word order matters too.
+**Lesson:** a tool result should be a full sentence that says what it means, not a bare value.
+
 #### L1.5 The lesson
 - Too **strict** a safety rule → **false "not found"**. Too **loose** → **invented answers**. Tuning a prompt means finding the balance between the two.
 - **A prompt rule isn't always enough for a small model.** Test the prompt alone, outside the app, with a few variants: it's faster and shows whether wording can fix it at all.
@@ -1763,6 +1767,9 @@ So Claude tested every prompt variant on **4 cases at once** (straight on Ollama
 19. The London bug: the agent found USD 200 × 3 = 600, but the WRITER (which sees only the facts, not the thoughts) said "not found", because "London" isn't in the facts. Too strict → false "not found"; too loose → invented answers. A prompt rule + an example did NOT fix it (tested 4 wordings straight on Ollama). Fix part 1: give the writer the worker's last thought as a "researcher's draft" to CHECK (not a fact, placed AFTER the facts). Fix part 2: the real prompt had 3 chunks, 2 of them noise, so the search now keeps only the chunk holding the grader's proof. Test with the REAL prompt. The number guard still checks against the facts only. Read the steps to find which part failed.
 
 ## Part 4: Open questions for later
+
+- **FIRST THING NEXT SESSION (required fix):** in the tool-calling agent (`ToolCallingAgent.cs`, line 211), when the answer used ONLY our C# tools (date, calculate) and NO document search, keep the model's own answer (number guard still checks it) instead of the literal writer. The writer is only for document answers. Test with 7 phrasings: "What is today's date?", "what day is it?", "date pls", "Which day of the week is it today?", "What's the date right now?", "is it 16th today?", "what is the current date and day". Then C7, C7b, C3, C4, C13 as regression.
+- Later, once: try a bigger/cloud model (the `Provider` setting) on the London / D1 / date questions, to SEE how much of tonight's trouble was the 3b model.
 
 - Lesson 7.9: run the breakpoint tours (7.9.5) when fresh; quick-check questions not answered yet.
 
@@ -1849,4 +1856,41 @@ So Claude tested every prompt variant on **4 cases at once** (straight on Ollama
 ### My Python diary
 *(After each day: the date, what I learned, what confused me, and the C# idea it matched.)*
 
-- 
+- 2026-12-16: Python basics up to loops done. Next: the optional review checker loop exercise (Part 6, Python half).
+
+---
+
+## Part 6: My portfolio project: FlowPilot-lite (decided 2026-12-17)
+
+**What it is:** DocumentRAG's agents connect to a separate, existing business app (a small fictional **Procurement app**) **through its API**, with permissions, approvals tied to the data version, and **shadow mode**: the AI judges a stage silently and we compare it with the human's decisions.
+
+**Interview story:** "Agents connected to an existing app through its API, acting only with the user's own permissions, with version-tied approvals and shadow evaluation of AI vs human decisions."
+
+**How we got here:** an AI reviewer alone = already sold. Earned autonomy / shadow mode = known idea (fine as a feature, not as "my invention"). Full FlowPilot (9 projects, 7 phases) = too big for 1 hour a day, and OpenAPI → tools already exists (Semantic Kernel OpenAPI plugin, MCP gateways). So: **small, finished, deep**, built on the engine I already have.
+
+### Rules (from the FlowPilot proposal, section 9)
+- The Procurement app is the **source of truth**. Agents never touch its database; they only call its API.
+- **Plain C# rules first** (empty fields, budget limit). The LLM only for fuzzy checks.
+- The agent **never has more permission than the user** (it calls the API with the user's own token).
+- An approval is tied to the **exact action + data version**; confirming twice must not approve twice.
+- Shadow mode **never changes** the app's data. AI and human judge the **same snapshot**.
+- Store **which prompt + model version** made each AI recommendation.
+- Text from the app (e.g. a request description) is **data, not instructions** (prompt injection).
+- Fictional data only. Nothing from my company.
+
+### Build steps (one at a time)
+| Step | What | Done |
+|---|---|---|
+| 0 | Pending tool-calling fix (Part 4, top): code done 2026-12-17, tests C7c-C7i + C7, C7b, C3, C4, C13 still to run, then commit | [ ] |
+| 1 | JWT login + roles (design in Part 5) | [ ] |
+| 2 | Procurement app: separate small Web API, Swagger, fake data. Purchase request + statuses; roles Requester, Procurement Reviewer, Finance Reviewer, Manager; 4-5 endpoints; plain rules inside the app | [ ] |
+| 3 | Connect: import its Swagger with Semantic Kernel's OpenAPI import; allow only 3-4 operations; read-only first ("show my pending requests") | [ ] |
+| 4 | Call as the user: pass the user's token; the app decides what they may see | [ ] |
+| 5 | Write action with approval: propose → confirm → re-check version → execute once | [ ] |
+| 6 | Shadow mode for the Procurement Reviewer stage: snapshot, AI recommendation stored separately, human decision captured | [ ] |
+| 7 | Small dashboard: agreement %, false approvals, false rejections, prompt/model version | [ ] |
+| 8 | Demo script for interviews (5 minutes) | [ ] |
+
+**Python half:** continue the Part 5 plan. Optional practice: the "review checker" loop exercise (plain checks on a dict, print Approve / SendBack + problems).
+
+**Later, only if the core works:** MCP, a second app, OpenTelemetry, a queue for shadow jobs, a cloud model.

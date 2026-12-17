@@ -734,7 +734,7 @@ Content-Type: application/json
 {"message": "Which policy documents are uploaded?", "sessionId": "t-dev-3", "userId": "demo-user", "mode": "tools"}
 
 ### B28 Dev only: Tool calling: tools: get_date
-# EXPECTED: Today's date from the server clock (get_date), e.g. 2026-12-15.
+# EXPECTED: "Today's date is Wednesday, 2026-12-16" (server clock). The tool now says "Today is ..."; a bare date gave "not found".
 POST {{api}}/agents/ask
 Content-Type: application/json
 
@@ -802,11 +802,64 @@ Content-Type: application/json
 {"question": "Which policy documents are uploaded?"}
 
 ### C7 7.4 Tool calling: get_date
-# EXPECTED: Today's date from the server clock (get_date), e.g. 2026-12-15.
+# EXPECTED: "Today's date is Wednesday, 2026-12-16" (server clock). The tool now says "Today is ..."; a bare date gave "not found".
 POST {{api}}/agents/tools
 Content-Type: application/json
 
 {"question": "What is today's date?"}
+
+### C7b 7.4 Tool calling: get_date with days (checks the writer does not add the days twice)
+# EXPECTED: the date 7 days from today (today 2026-12-16 -> Wednesday, 2026-12-23).
+POST {{api}}/agents/tools
+Content-Type: application/json
+
+{"question": "What date is 7 days from today?"}
+
+### C7c..C7i Step 0 fix: only our C# tools used -> the model's own answer is kept (no "not found").
+# For each one, check in "steps": "Only our own tools were used (no documents): kept the model's answer".
+# EXPECTED (on 2026-12-17): today's date, Thursday, 2026-12-17. No "not found". No wrong number.
+
+### C7c
+POST {{api}}/agents/tools
+Content-Type: application/json
+
+{"question": "What is today's date?"}
+
+### C7d
+POST {{api}}/agents/tools
+Content-Type: application/json
+
+{"question": "what day is it?"}
+
+### C7e
+POST {{api}}/agents/tools
+Content-Type: application/json
+
+{"question": "date pls"}
+
+### C7f
+POST {{api}}/agents/tools
+Content-Type: application/json
+
+{"question": "Which day of the week is it today?"}
+
+### C7g
+POST {{api}}/agents/tools
+Content-Type: application/json
+
+{"question": "What's the date right now?"}
+
+### C7h (EXPECTED: "No, today is the 17th" or similar)
+POST {{api}}/agents/tools
+Content-Type: application/json
+
+{"question": "is it 16th today?"}
+
+### C7i
+POST {{api}}/agents/tools
+Content-Type: application/json
+
+{"question": "what is the current date and day"}
 
 ### C8 7.4 Tool calling + approval: submit_request -> WAITING FOR HUMAN APPROVAL (approve with B19c)
 # EXPECTED: A leave request is PROPOSED and waits for human approval: "Request <id> is WAITING FOR HUMAN APPROVAL. It has not been submitted." Nothing is sent until approved.

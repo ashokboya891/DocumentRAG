@@ -78,6 +78,10 @@ public class ToolCallingAgent
         var createdByThisRun = new List<PendingAction>();
         var searched = false;
 
+        // Did the model use one of our own C# tools (get_date, calculate)? And what did it say at the end?
+        var usedOwnTool = false;
+        var modelAnswer = "";
+
         // The conversation sent to the model. It grows in every round.
         var messages = new List<ChatMessage>();
         messages.Add(new ChatMessage(ChatRole.System, System));
@@ -144,6 +148,7 @@ public class ToolCallingAgent
             if (calls.Count == 0)
             {
                 _run.Step("model", "Asked for no more tools", response.Text);
+                modelAnswer = response.Text;
                 break;
             }
 
@@ -155,6 +160,10 @@ public class ToolCallingAgent
                 if (call.Name == AgentTools.Search)
                 {
                     searched = true;
+                }
+                else
+                {
+                    usedOwnTool = true;
                 }
 
                 IDictionary<string, object?> arguments = new Dictionary<string, object?>();
@@ -205,6 +214,14 @@ public class ToolCallingAgent
 
             answer = $"I prepared {createdByThisRun.Count} request(s). Nothing is submitted until a person approves: " +
                      string.Join("; ", descriptions);
+        }
+        else if (usedOwnTool && !searched && !string.IsNullOrWhiteSpace(modelAnswer))
+        {
+            // Only our C# tools were used (date, calculate), no documents. The literal writer is made for
+            // document answers: it said "not found" to "date pls" because no fact says "date pls".
+            // So keep the model's own answer. The number guard still blocks any number no tool returned.
+            _run.Step("answer", "Only our own tools were used (no documents): kept the model's answer");
+            answer = _run.Guard(modelAnswer, question);
         }
         else
         {

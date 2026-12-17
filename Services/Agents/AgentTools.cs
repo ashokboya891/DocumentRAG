@@ -269,8 +269,23 @@ public class AgentTools : IAgentToolSource
     public static string GetDate(
         [Description("Days from today; negative for the past")] int daysFromToday)
     {
-        var date = DateTime.Today.AddDays(daysFromToday);
-        return date.ToString("dddd, yyyy-MM-dd", CultureInfo.InvariantCulture);
+        // The result names what it is ("Today is ..."): a bare "Wednesday, 2026-12-16" made the
+        // literal 3B writer answer "not found" to "What is today's date?" (the fact never says "today").
+        var today = DateTime.Today.ToString("dddd, yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+        if (daysFromToday == 0)
+        {
+            return $"Today is {today}.";
+        }
+
+        var date = DateTime.Today.AddDays(daysFromToday).ToString("dddd, yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+        if (daysFromToday > 0)
+        {
+            return $"Today is {today}. The date {daysFromToday} days from today is {date}.";
+        }
+
+        return $"Today is {today}. The date {-daysFromToday} days ago was {date}.";
     }
 
     [Description("Prepares a request (leave, travel, IT...) for the user. It is NOT submitted until a person approves it.")]
