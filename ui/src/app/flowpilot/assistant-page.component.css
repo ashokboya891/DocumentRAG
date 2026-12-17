@@ -1,0 +1,29 @@
+.page { max-width: 860px; margin: 0 auto; padding: 20px 16px; }
+.intro, .empty { color: var(--muted); }
+.error { color: #b91c1c; }
+.ask { display: flex; gap: 8px; }
+.ask input { flex: 1; font: inherit; padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px; }
+button { font: inherit; border: none; border-radius: 8px; padding: 8px 14px; cursor: pointer; background: var(--accent); color: white; }
+button:disabled { opacity: 0.6; cursor: default; }
+.examples { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 16px; }
+.chip { background: var(--surface); color: inherit; border: 1px solid var(--line); padding: 5px 10px; font-size: 13px; }
+.answer { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px; margin-bottom: 18px; }
+.answer .text { white-space: pre-wrap; margin-bottom: 8px; }
+.answer small, small { color: var(--muted); }
+.steps { font-size: 13px; }
+.steps pre { white-space: pre-wrap; background: #f4f4f5; padding: 6px; border-radius: 6px; max-height: 160px; overflow: auto; }
+.kind { font-weight: 600; color: var(--accent); }
+.card { display: flex; justify-content: space-between; align-items: center; gap: 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin-bottom: 10px; }
+.card.done { opacity: 0.8; }
+.type { font-size: 13px; font-weight: 600; color: var(--accent); }
+.details { margin: 4px 0; }
+.result { margin-top: 4px; font-size: 13px; }
+.buttons { display: flex; gap: 8px; }
+.approve { background: #16a34a; }
+.reject { background: #dc2626; }
+.status { font-weight: 600; }
+.status.Executed { color: #166534; }
+.status.Stale, .status.Refused, .status.Failed, .status.Expired { color: #b45309; }
+.status.Cancelled { color: var(--muted); }
+table { border-collapse: collapse; width: 100%; font-size: 14px; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); }

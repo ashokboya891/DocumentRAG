@@ -6,18 +6,23 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <!-- Python service of the LangGraph branch (its venv stays on disk) and agent memory. -->
     <!-- ui/ is the Angular app: it has its own build (npm), keep it out of the .NET build. -->
-    <DefaultItemExcludes>$(DefaultItemExcludes);langgraph-service/**;App_Data/**;ui/**</DefaultItemExcludes>
+    <!-- ProcurementDemo/ is a separate app (FlowPilot-lite demo) with its own project file. -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);langgraph-service/**;App_Data/**;ui/**;ProcurementDemo/**</DefaultItemExcludes>
   </PropertyGroup>
 
   <ItemGroup>
     <PackageReference Include="Anthropic" Version="13.14.0" />
     <PackageReference Include="Microsoft.Agents.AI" Version="1.28.0" />
     <PackageReference Include="Microsoft.Agents.AI.Workflows" Version="1.28.0" />
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="9.0.23" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="9.0.23" />
     <PackageReference Include="Microsoft.Extensions.AI.OpenAI" Version="10.11.0" />
     <PackageReference Include="Microsoft.SemanticKernel" Version="1.82.0" />
+    <PackageReference Include="Microsoft.SemanticKernel.Plugins.OpenApi" Version="1.82.0" />
     <PackageReference Include="PdfPig" Version="0.1.16" />
     <PackageReference Include="PDFtoImage" Version="5.4.0" />
-    <PackageReference Include="Swashbuckle.AspNetCore" Version="10.3.1" />
+    <!-- 9.x, not 10: Swashbuckle 10 brings Microsoft.OpenApi 2.x, which breaks Semantic Kernel's OpenAPI importer (tested). -->
+    <PackageReference Include="Swashbuckle.AspNetCore" Version="9.0.6" />
   </ItemGroup>
 <ItemGroup>
   <!-- The xUnit project lives inside this folder; keep its files out of the web project. -->

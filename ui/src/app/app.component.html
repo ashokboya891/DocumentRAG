@@ -10,6 +10,18 @@
     <a routerLink="/dev" routerLinkActive="active" [routerLinkActiveOptions]="{ exact: true }">Console</a>
     <a routerLink="/dev/approvals" routerLinkActive="active">Approvals</a>
     <a routerLink="/dev/how-it-decides" routerLinkActive="active">How it decides</a>
+
+    <span class="group">FlowPilot</span>
+    <a routerLink="/flowpilot" routerLinkActive="active" [routerLinkActiveOptions]="{ exact: true }">Assistant</a>
+    @if (auth.hasRole('developer', 'admin', 'manager')) {
+      <a routerLink="/flowpilot/shadow" routerLinkActive="active">Shadow mode</a>
+    }
+    @if (auth.user) {
+      <span class="who">{{ auth.user.displayName }}</span>
+      <a href="" (click)="signOut(); $event.preventDefault()">Sign out</a>
+    } @else {
+      <a routerLink="/login" routerLinkActive="active">Sign in</a>
+    }
   </nav>
 </header>
 

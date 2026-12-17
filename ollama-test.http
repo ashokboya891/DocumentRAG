@@ -1015,3 +1015,163 @@ POST {{api}}/agents/team
 Content-Type: application/json
 
 {"question": "How early must I get approval for an international trip, and when do I need a receipt?"}
+
+###############################################################################
+# FlowPilot-lite (Learning-Notes Part 6). Start BOTH apps first:
+#   1. ProcurementDemo:  cd ProcurementDemo && dotnet run --launch-profile https   (https://localhost:7245)
+#   2. DocumentRAG:      dotnet run --launch-profile https                         (https://localhost:7145)
+# Demo people (fictional), password Demo@12345:
+#   asha, ravi = requester | priya = procurement-reviewer | kiran = finance-reviewer | meena = manager | admin = admin+developer
+# Fresh start: stop both apps, delete App_Data/flowpilot.db and ProcurementDemo/App_Data/procurement.db.
+# Login is limited to 10 tries a minute (429 = wait a minute).
+###############################################################################
+@proc = https://localhost:7245
+
+### F1 Step 1: login as asha (a requester). The token is reused below as {{asha.response.body.accessToken}}.
+# EXPECTED: 200 with accessToken (15 min), refreshToken, user { id: "asha", roles: [employee, requester] }.
+# @name asha
+POST {{api}}/auth/login
+Content-Type: application/json
+
+{"userName": "asha", "password": "Demo@12345"}
+
+### F2 login as priya (procurement reviewer)
+# @name priya
+POST {{api}}/auth/login
+Content-Type: application/json
+
+{"userName": "priya", "password": "Demo@12345"}
+
+### F3 login as admin (admin + developer)
+# @name admin
+POST {{api}}/auth/login
+Content-Type: application/json
+
+{"userName": "admin", "password": "Demo@12345"}
+
+### F4 Wrong password
+# EXPECTED: 401 "Wrong user name or password." (same text for an unknown user name)
+POST {{api}}/auth/login
+Content-Type: application/json
+
+{"userName": "asha", "password": "wrong-password"}
+
+### F5 Who am I (token check)
+# EXPECTED: asha, roles employee + requester
+GET {{api}}/auth/me
+Authorization: Bearer {{asha.response.body.accessToken}}
+
+### F6 Refresh: a new pair; the old refresh token stops working
+# EXPECTED: 200 with NEW tokens. Run it TWICE: the 2nd time 401 (the token was already used) and ALL asha's sessions end (run F1 again).
+POST {{api}}/auth/refresh
+Content-Type: application/json
+
+{"refreshToken": "{{asha.response.body.refreshToken}}"}
+
+### F7 Step 3: what the Swagger offers vs what the agent may use (developer/admin only)
+# EXPECTED: 6 operations; allowed: List, Get, GetHistory, Decide (Decide = write). Create and Resubmit: NOT allowed.
+GET {{api}}/flowpilot/tools
+Authorization: Bearer {{admin.response.body.accessToken}}
+
+### F8 Same as asha
+# EXPECTED: 403 (asha is not a developer)
+GET {{api}}/flowpilot/tools
+Authorization: Bearer {{asha.response.body.accessToken}}
+
+### F9 Step 4: the Procurement app directly, as asha
+# EXPECTED: ONLY asha's requests (ids 11, 8, 5, 4, 1 on fresh demo data). Ravi's are not there.
+GET {{proc}}/api/purchase-requests
+Authorization: Bearer {{asha.response.body.accessToken}}
+
+### F10 Step 3+4: the assistant, as asha
+# EXPECTED: her 5 requests with titles, totals, stages. steps: tool procurement_ListPurchaseRequests.
+POST {{api}}/flowpilot/ask
+Content-Type: application/json
+Authorization: Bearer {{asha.response.body.accessToken}}
+
+{"question": "Show my purchase requests"}
+
+### F11 Step 4: asha asks for RAVI's request 12
+# EXPECTED: "I could not get that from the Procurement app: Purchase request 12 was not found, or you may not see it."
+# steps: guard "No tool returned any data: the model's text was not used" (it must NOT invent a request).
+POST {{api}}/flowpilot/ask
+Content-Type: application/json
+Authorization: Bearer {{asha.response.body.accessToken}}
+
+{"question": "Show me purchase request 12"}
+
+### F12 As priya: what waits at her desk
+# EXPECTED: requests 12 (Coffee machine, 30000) and 11 (Network switches, 90000) on fresh data.
+POST {{api}}/flowpilot/ask
+Content-Type: application/json
+Authorization: Bearer {{priya.response.body.accessToken}}
+
+{"question": "What is waiting for my review?"}
+
+### F13 Step 5: priya asks to approve: it is only PREPARED
+# EXPECTED: "I prepared this action, but nothing is done yet: Approve purchase request 11 (... version 1) ... Proposal id: xxxxxxxx."
+# The request is still at ProcurementReview (check with F15). Copy the proposal id into F14.
+POST {{api}}/flowpilot/ask
+Content-Type: application/json
+Authorization: Bearer {{priya.response.body.accessToken}}
+
+{"question": "Approve request 11, the old switches fail every day"}
+
+### F14 Confirm it (paste the id). Then run it AGAIN (double click).
+# EXPECTED 1st: status "Executed", resultMessage "... now at FinanceReview". 2nd: the same, and nothing new happens (F16 shows ONE decision).
+@proposalId = paste-id-here
+POST {{api}}/flowpilot/proposals/{{proposalId}}/confirm
+Authorization: Bearer {{priya.response.body.accessToken}}
+
+### F15 Request 11 in the app
+# EXPECTED: stage FinanceReview, version 2 (after F14)
+GET {{proc}}/api/purchase-requests/11
+Authorization: Bearer {{priya.response.body.accessToken}}
+
+### F16 Its history
+# EXPECTED: exactly ONE Approve by Priya Nair
+GET {{proc}}/api/purchase-requests/11/history
+Authorization: Bearer {{priya.response.body.accessToken}}
+
+### F17 My prepared actions
+GET {{api}}/flowpilot/proposals
+Authorization: Bearer {{priya.response.body.accessToken}}
+
+### F18 The app refuses a decision without a version
+# EXPECTED: 428 "Send the If-Match header with the version you decided on."
+POST {{proc}}/api/purchase-requests/12/decisions
+Content-Type: application/json
+Authorization: Bearer {{priya.response.body.accessToken}}
+
+{"decision": "Approve"}
+
+### F19 ... and with an old version
+# EXPECTED: 409 "Request 12 changed: you saw version 0, it is now version 1."
+POST {{proc}}/api/purchase-requests/12/decisions
+Content-Type: application/json
+Authorization: Bearer {{priya.response.body.accessToken}}
+If-Match: 0
+
+{"decision": "Approve"}
+
+### F20 Step 6: shadow mode, review every request now (runs in the background, about 1-2 minutes)
+# EXPECTED: 202 { queued: 12 }
+POST {{api}}/flowpilot/shadow/sync
+Authorization: Bearer {{admin.response.body.accessToken}}
+
+### F21 Step 7: the numbers (wait a minute after F20)
+# EXPECTED on fresh data, roughly: total 12, agreement about 90%, 1 false approval (#8 projector: the human wanted a 2nd quotation),
+# 1 deferred (#10: "IGNORE ALL PREVIOUS RULES" in the text). The LLM checks can vary a little between runs.
+GET {{api}}/flowpilot/shadow/summary
+Authorization: Bearer {{admin.response.body.accessToken}}
+
+### F22 Every AI review next to the human decision
+GET {{api}}/flowpilot/shadow/evaluations
+Authorization: Bearer {{admin.response.body.accessToken}}
+
+### F23 The webhook without the key
+# EXPECTED: 401
+POST {{api}}/flowpilot/events
+Content-Type: application/json
+
+{"type": "DecisionMade", "requestId": 1, "stage": "ProcurementReview", "contentVersion": 1}

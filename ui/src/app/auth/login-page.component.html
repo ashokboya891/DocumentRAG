@@ -1,0 +1,45 @@
+<div class="page">
+  @if (auth.user) {
+    <h2>Signed in</h2>
+    <p>{{ auth.user.displayName }} ({{ auth.user.id }}): {{ auth.user.roles.join(', ') }}</p>
+    <button type="button" class="secondary" (click)="logout()">Sign out</button>
+  } @else {
+    <h2>{{ mode === 'login' ? 'Sign in' : 'Create an account' }}</h2>
+
+    <form (ngSubmit)="submit()">
+      <label>User name <input name="userName" [(ngModel)]="userName" autocomplete="username" required /></label>
+
+      @if (mode === 'register') {
+        <label>Display name <input name="displayName" [(ngModel)]="displayName" /></label>
+      }
+
+      <label>Password
+        <input name="password" type="password" [(ngModel)]="password" autocomplete="current-password" required />
+      </label>
+
+      @if (error) {
+        <p class="error">{{ error }}</p>
+      }
+
+      <button type="submit" [disabled]="busy || !userName || !password">
+        {{ busy ? 'Please wait…' : (mode === 'login' ? 'Sign in' : 'Create account') }}
+      </button>
+    </form>
+
+    <p class="switch">
+      @if (mode === 'login') {
+        New here? <a href="" (click)="mode = 'register'; $event.preventDefault()">Create an account</a>
+        (you get the roles employee + requester; an admin gives others).
+      } @else {
+        <a href="" (click)="mode = 'login'; $event.preventDefault()">Back to sign in</a>
+      }
+    </p>
+
+    <h3>Fictional demo people</h3>
+    <div class="demo">
+      @for (person of demoUsers; track person.id) {
+        <button type="button" class="chip" (click)="useDemo(person.id)">{{ person.id }} <small>{{ person.note }}</small></button>
+      }
+    </div>
+  }
+</div>

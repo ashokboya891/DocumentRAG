@@ -1,0 +1,86 @@
+<div class="page">
+  <h2>Procurement assistant</h2>
+  <p class="intro">
+    Signed in as <strong>{{ auth.user?.displayName }}</strong> ({{ auth.user?.roles?.join(', ') }}).
+    The assistant reads the Procurement app <strong>with your own permissions</strong>.
+    It can prepare a decision, but only you can confirm it.
+  </p>
+
+  <form class="ask" (ngSubmit)="ask()">
+    <input name="question" [(ngModel)]="question" placeholder="Ask about purchase requests…" [disabled]="busy" />
+    <button type="submit" [disabled]="busy || !question.trim()">{{ busy ? 'Thinking…' : 'Ask' }}</button>
+  </form>
+
+  <div class="examples">
+    @for (example of examples; track example) {
+      <button type="button" class="chip" (click)="ask(example)" [disabled]="busy">{{ example }}</button>
+    }
+  </div>
+
+  @if (error) {
+    <p class="error">{{ error }}</p>
+  }
+
+  @if (result) {
+    <div class="answer">
+      <div class="text">{{ result.answer }}</div>
+      <small>{{ result.llmCalls }} model call(s), {{ (result.elapsedMs / 1000).toFixed(1) }} s ·
+        <a href="" (click)="showSteps = !showSteps; $event.preventDefault()">{{ showSteps ? 'hide' : 'show' }} steps</a>
+      </small>
+
+      @if (showSteps) {
+        <ol class="steps">
+          @for (step of result.steps; track step.number) {
+            <li><span class="kind">{{ step.kind }}</span> {{ step.detail }}
+              @if (step.result) {
+                <pre>{{ step.result }}</pre>
+              }
+            </li>
+          }
+        </ol>
+      }
+    </div>
+  }
+
+  <h3>Prepared actions</h3>
+  @if (proposals.length === 0) {
+    <p class="empty">Nothing prepared. As a reviewer (e.g. priya), try: “Approve request 11, the switches fail daily”.</p>
+  }
+  @for (proposal of proposals; track proposal.id) {
+    <div class="card" [class.done]="proposal.status !== 'Pending'">
+      <div>
+        <span class="type">{{ proposal.decision }} request {{ proposal.requestId }}</span>
+        <div class="details">“{{ proposal.requestTitle }}” (version {{ proposal.requestVersion }})
+          @if (proposal.reason) { · reason: {{ proposal.reason }} }
+        </div>
+        <small>{{ proposal.createdAt | date: 'medium' }} · <span [class]="'status ' + proposal.status">{{ proposal.status }}</span></small>
+        @if (proposal.resultMessage) {
+          <div class="result">{{ readable(proposal.resultMessage) }}</div>
+        }
+      </div>
+      @if (proposal.status === 'Pending' || proposal.status === 'Failed') {
+        <div class="buttons">
+          <button type="button" class="approve" (click)="confirm(proposal)">{{ proposal.status === 'Failed' ? 'Try again' : 'Confirm' }}</button>
+          @if (proposal.status === 'Pending') {
+            <button type="button" class="reject" (click)="cancel(proposal)">Cancel</button>
+          }
+        </div>
+      }
+    </div>
+  }
+
+  @if (tools.length > 0) {
+    <h3>Developer: what the Swagger file offers</h3>
+    <p class="intro">Discovered from the Procurement app's OpenAPI file. Only the allowed ones become tools; write tools can only be prepared.</p>
+    <table>
+      <tr><th>Operation</th><th>Method</th><th>Agent may use</th></tr>
+      @for (tool of tools; track tool.operationId) {
+        <tr>
+          <td title="{{ tool.summary }}">{{ tool.operationId }}</td>
+          <td>{{ tool.method }} {{ tool.path }}</td>
+          <td>{{ tool.allowed ? (tool.write ? 'yes, with confirmation' : 'yes') : 'no' }}</td>
+        </tr>
+      }
+    </table>
+  }
+</div>

@@ -1,9 +1,10 @@
-using System.Reflection;
+﻿using System.Reflection;
 using System.Text.Json;
 using Anthropic;
 using DocumentRAG.Models.Options;
 using DocumentRAG.Services;
 using DocumentRAG.Services.Agents;
+using DocumentRAG.Services.FlowPilot;
 using DocumentRAG.Services.Interfaces;
 using DocumentRAG.Services.SemanticKernel;
 using Microsoft.SemanticKernel;
@@ -159,6 +160,9 @@ try
     // ---------------- AI agents (Stage 7) ----------------
     builder.Services.AddAgents(builder.Configuration, llmOptions, skOptions);
 
+    // ---------------- FlowPilot-lite: JWT login + the Procurement app integration ----------------
+    builder.Services.AddFlowPilot(builder.Configuration, builder.Environment);
+
     // ---------------- Latency ----------------
     builder.Services.AddMemoryCache();
     builder.Services.AddSingleton<SearchResponseCache>();
@@ -195,6 +199,8 @@ try
 
     var app = builder.Build();
 
+    await app.InitializeFlowPilotAsync();
+
     if (app.Environment.IsDevelopment())
     {
         app.UseSwagger();
@@ -202,6 +208,9 @@ try
     }
 
     app.UseHttpsRedirection();
+    app.UseRateLimiter();
+    // Who are you (reads the JWT), then: may you do this ([Authorize]).
+    app.UseAuthentication();
     app.UseAuthorization();
 
     app.MapControllers();

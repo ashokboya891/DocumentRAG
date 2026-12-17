@@ -1,0 +1,25 @@
+.page { max-width: 960px; margin: 0 auto; padding: 20px 16px; }
+.intro, .empty { color: var(--muted); }
+.error { color: #b91c1c; }
+.actions { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; }
+.message { color: #166534; font-size: 14px; }
+button { font: inherit; border: none; border-radius: 8px; padding: 8px 14px; cursor: pointer; background: var(--accent); color: white; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 18px; }
+.tile { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
+.tile .value { font-size: 26px; font-weight: 700; }
+.tile .label { color: var(--muted); font-size: 13px; }
+.tile.bad .value { color: #b91c1c; }
+.tile.warn .value { color: #b45309; }
+.filter { display: flex; gap: 16px; margin: 8px 0; font-size: 14px; }
+table { border-collapse: collapse; width: 100%; font-size: 14px; }
+th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); }
+tr.row { cursor: pointer; }
+tr.row:hover { background: var(--surface); }
+tr.detail td { background: var(--surface); }
+pre { white-space: pre-wrap; background: #f4f4f5; padding: 8px; border-radius: 6px; font-size: 12px; }
+small { color: var(--muted); }
+.outcome { font-weight: 600; }
+.outcome.Agree { color: #166534; }
+.outcome.FalseApproval { color: #b91c1c; }
+.outcome.FalseRejection { color: #b45309; }
+.outcome.Deferred, .outcome.WaitingForHuman { color: var(--muted); }

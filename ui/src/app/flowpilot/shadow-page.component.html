@@ -1,0 +1,62 @@
+<div class="page">
+  <h2>Shadow mode: procurement review desk</h2>
+  <p class="intro">
+    The AI reviews every request at the procurement desk <strong>silently</strong>: it changes nothing in the
+    Procurement app. When the human reviewer decides, both decisions are compared on the same content version.
+    Auto-approval should only be considered for checks that prove themselves here, and never on agreement % alone.
+  </p>
+
+  <div class="actions">
+    <button type="button" (click)="sync()">Review all requests now</button>
+    @if (message) { <span class="message">{{ message }}</span> }
+  </div>
+
+  @if (error) {
+    <p class="error">{{ error }}</p>
+  }
+
+  @if (summaries.length === 0 && !error) {
+    <p class="empty">No AI reviews yet. Press “Review all requests now” (needs both apps running), then wait a minute.</p>
+  }
+
+  @for (summary of summaries; track summary.promptVersion) {
+    <h3>Checklist / prompt version: {{ summary.promptVersion }}</h3>
+    <div class="tiles">
+      <div class="tile"><div class="value">{{ summary.agreementPercent === null ? '–' : summary.agreementPercent + '%' }}</div><div class="label">agreement ({{ summary.agree }} of {{ summary.compared }})</div></div>
+      <div class="tile bad"><div class="value">{{ summary.falseApprovals }}</div><div class="label">false approvals<br /><small>AI would approve, human stopped</small></div></div>
+      <div class="tile warn"><div class="value">{{ summary.falseRejections }}</div><div class="label">false rejections<br /><small>AI would stop, human approved</small></div></div>
+      <div class="tile"><div class="value">{{ summary.deferred }}</div><div class="label">sent to a human<br /><small>AI unsure or suspicious text</small></div></div>
+      <div class="tile"><div class="value">{{ summary.waitingForHuman }}</div><div class="label">human not decided yet</div></div>
+    </div>
+  }
+
+  @if (evaluations.length > 0) {
+    <div class="filter">
+      <label><input type="radio" name="filter" [checked]="filter === 'all'" (change)="filter = 'all'" /> All ({{ evaluations.length }})</label>
+      <label><input type="radio" name="filter" [checked]="filter === 'disagree'" (change)="filter = 'disagree'" /> Disagreements only</label>
+    </div>
+
+    <table>
+      <tr><th>Request</th><th>AI</th><th>Human</th><th>Outcome</th><th>Checked by</th></tr>
+      @for (evaluation of shown; track evaluation.id) {
+        <tr class="row" (click)="toggle(evaluation.id)">
+          <td>#{{ evaluation.requestId }} <small>v{{ evaluation.contentVersion }}</small></td>
+          <td>{{ evaluation.aiDecision }}</td>
+          <td>{{ evaluation.humanDecision ?? '–' }}</td>
+          <td><span [class]="'outcome ' + evaluation.outcome">{{ evaluation.outcome }}</span></td>
+          <td>{{ evaluation.checkedBy }}</td>
+        </tr>
+        @if (opened === evaluation.id) {
+          <tr class="detail">
+            <td colspan="5">
+              <p><strong>AI reasons:</strong> {{ evaluation.aiReasons }}</p>
+              <p><strong>Human:</strong> {{ evaluation.humanDecidedBy ?? '–' }}: {{ evaluation.humanReason || '–' }}</p>
+              <p><small>Model: {{ evaluation.model }} · reviewed {{ evaluation.evaluatedAt | date: 'medium' }} · snapshot SHA-256 {{ evaluation.snapshotHash.substring(0, 16) }}…</small></p>
+              <pre>{{ pretty(evaluation.snapshotJson) }}</pre>
+            </td>
+          </tr>
+        }
+      }
+    </table>
+  }
+</div>

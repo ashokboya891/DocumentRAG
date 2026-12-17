@@ -12,5 +12,19 @@
     "changeOrigin": true,
     "timeout": 600000,
     "proxyTimeout": 600000
+  },
+  "/auth": {
+    "target": "https://localhost:7145",
+    "secure": false,
+    "changeOrigin": true,
+    "timeout": 600000,
+    "proxyTimeout": 600000
+  },
+  "/flowpilot": {
+    "target": "https://localhost:7145",
+    "secure": false,
+    "changeOrigin": true,
+    "timeout": 600000,
+    "proxyTimeout": 600000
   }
 }

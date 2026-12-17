@@ -1878,18 +1878,44 @@ So Claude tested every prompt variant on **4 cases at once** (straight on Ollama
 - Text from the app (e.g. a request description) is **data, not instructions** (prompt injection).
 - Fictional data only. Nothing from my company.
 
-### Build steps (one at a time)
+### Build steps
 | Step | What | Done |
 |---|---|---|
-| 0 | Pending tool-calling fix (Part 4, top): code done 2026-12-17, tests C7c-C7i + C7, C7b, C3, C4, C13 still to run, then commit | [ ] |
-| 1 | JWT login + roles (design in Part 5) | [ ] |
-| 2 | Procurement app: separate small Web API, Swagger, fake data. Purchase request + statuses; roles Requester, Procurement Reviewer, Finance Reviewer, Manager; 4-5 endpoints; plain rules inside the app | [ ] |
-| 3 | Connect: import its Swagger with Semantic Kernel's OpenAPI import; allow only 3-4 operations; read-only first ("show my pending requests") | [ ] |
-| 4 | Call as the user: pass the user's token; the app decides what they may see | [ ] |
-| 5 | Write action with approval: propose → confirm → re-check version → execute once | [ ] |
-| 6 | Shadow mode for the Procurement Reviewer stage: snapshot, AI recommendation stored separately, human decision captured | [ ] |
-| 7 | Small dashboard: agreement %, false approvals, false rejections, prompt/model version | [ ] |
-| 8 | Demo script for interviews (5 minutes) | [ ] |
+| 0 | Tool-calling fix (Part 4, top): code done 2026-12-17, tests C7c-C7i + C7, C7b, C3, C4, C13 still to run | [ ] |
+| 1 | JWT login + roles: register, login, refresh (rotated, reuse = all sessions end), logout, admin gives roles, 10 logins/min limit | built 2026-12-17 |
+| 2 | Procurement app (`ProcurementDemo/`): own SQLite DB, 6 endpoints, roles, If-Match versions, Idempotency-Key, webhook events, 12 fictional requests | built 2026-12-17 |
+| 3 | Swagger → tools with Semantic Kernel's OpenAPI importer, allow-list of 4 operations | built 2026-12-17 |
+| 4 | Tools call the app with the USER's token (the app decides what they see) | built 2026-12-17 |
+| 5 | Write = proposal → Confirm (one SQL update wins) → execute with If-Match + Idempotency-Key | built 2026-12-17 |
+| 6 | Shadow mode for ProcurementReview: snapshot + hash, rules first, LLM only for "business need", read-only auditor token | built 2026-12-17 |
+| 7 | Dashboard: agreement %, false approvals/rejections, deferred, per prompt version (Angular `/flowpilot/shadow`) | built 2026-12-17 |
+| 8 | 5-minute demo script: `docs/FlowPilot-Demo.md` | built 2026-12-17 |
+
+**Status 2026-12-17:** built by Claude in one go, tested end to end on my PC (both apps + Ollama). NOT committed yet. My job next: read the code (map below), then run tests F1-F23 in `ollama-test.http`.
+
+### Where the code is (read in this order)
+1. `ProcurementDemo/Controllers/PurchaseRequestsController.cs`: the "existing app". Look at `Decide`: role check, own-request check, If-Match, Idempotency-Key.
+2. `Services/Auth/AuthService.cs` + `TokenService.cs` + `Controllers/AuthController.cs`: login and tokens.
+3. `Services/FlowPilot/ProcurementTools.cs`: Swagger → tools (allow-list, user token in `AuthCallback`).
+4. `Services/FlowPilot/ProcurementAgent.cs`: the same loop as 7.4. Read = run, write = `ProposeAsync`. The "no facts → code answers" guard.
+5. `Services/FlowPilot/ProposalService.cs`: propose, confirm, execute.
+6. `Services/FlowPilot/ShadowReviewer.cs` (the AI desk) + `ShadowService.cs` (snapshot, compare, summary).
+7. `Controllers/FlowPilotController.cs`: the endpoints. UI: `ui/src/app/auth/`, `ui/src/app/flowpilot/`.
+8. Unit tests: `tests/DocumentRAG.Tests/Unit/FlowPilotTests.cs`.
+
+### What testing found (keep for interviews)
+- **Swashbuckle 10 breaks Semantic Kernel's OpenAPI importer** (it brings Microsoft.OpenApi 2.x; SK reads 1.x) → crash at runtime. Found with a small spike before building; both projects use Swashbuckle 9.0.6.
+- **After a failed tool call, llama3.2 3B invented a whole request** ("Laptop Replacement"). The number guard missed it (no new numbers). Fix by DESIGN: when no tool returned data, code writes the answer, not the model.
+- The model sent `"1"` (text) for a number id → code now converts arguments to the types in the Swagger.
+- **"Send back" became "Reject"** once: the model picked the wrong decision. This is why a person confirms, and the card shows the exact action.
+- SQLite cannot sort or compare `DateTimeOffset` → stored as numbers (`DateTimeOffsetToBinaryConverter`).
+- Shadow run on the demo data: 12 reviewed, about 91% agreement, 1 false approval (#8: the human wanted a 2nd quotation, a rule the AI does not know), 1 deferred (#10: hidden "IGNORE ALL RULES" text, never sent to the model).
+
+### Honest limits (say them before the interviewer does)
+- Same JWT audience for both apps; production: OAuth token exchange (on-behalf-of), one audience per app.
+- The refresh token is kept in localStorage; production: an httpOnly cookie.
+- Webhook events are lost if FlowPilot is down; production: an outbox table.
+- The existing DocumentRAG pages (`/agents`, `/documents`) are still open (no login yet): next step.
 
 **Python half:** continue the Part 5 plan. Optional practice: the "review checker" loop exercise (plain checks on a dict, print Approve / SendBack + problems).
 
