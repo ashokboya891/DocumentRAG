@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using DocumentRAG.Services.Observability;
 
 namespace DocumentRAG.Services.Agents;
 
@@ -37,22 +38,34 @@ public class ApprovalStore
         var action = new PendingAction(id, type, details, DateTimeOffset.UtcNow);
 
         _pending[action.Id] = action;
+
+        // Stage 9: the type ("leave", "file-move"...) and id only; the details text can be personal.
+        using var activity = Telemetry.StartApproval("propose", id);
+        activity?.SetTag("approval.type", type);
+        Telemetry.EndApproval(activity, "propose", "Pending");
+
         return action;
     }
 
     /// <summary>Returns null when the id is unknown or already decided.</summary>
     public DecidedAction? Decide(string id, bool approve)
     {
+        using var activity = Telemetry.StartApproval("decide", id);
+
         // TryRemove succeeds only once, so a double click cannot approve twice.
         if (!_pending.TryRemove(id, out var action))
         {
+            Telemetry.EndApproval(activity, "decide", "NotFound");
             return null;
         }
+
+        activity?.SetTag("approval.type", action.Type);
 
         // Demo: a real system would call the HR / IT system here when approved.
         var decided = new DecidedAction(action, approve, DateTimeOffset.UtcNow);
         _decided.Enqueue(decided);
 
+        Telemetry.EndApproval(activity, "decide", approve ? "Approved" : "Rejected");
         return decided;
     }
 }

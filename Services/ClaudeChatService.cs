@@ -3,6 +3,7 @@ using Anthropic;
 using Anthropic.Models.Beta.Messages;
 using DocumentRAG.Models;
 using DocumentRAG.Models.Options;
+using DocumentRAG.Services.Observability;
 using DocumentRAG.Services.Interfaces;
 using Microsoft.Extensions.Options;
 
@@ -94,7 +95,26 @@ public class ClaudeChatService : IChatCompletionService
         if (!string.IsNullOrWhiteSpace(system))
             parameters = parameters with { System = system };
 
-        var response = await _client.Beta.Messages.Create(parameters, cancellationToken);
+        // Stage 9: a "chat <model>" span with the token usage Claude returns. Never the prompt or the answer.
+        using var llmCall = Telemetry.StartLlmCall(ProviderName, _options.Model);
+        BetaMessage response;
+
+        try
+        {
+            response = await _client.Beta.Messages.Create(parameters, cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            llmCall.Failed(ex);
+            throw;
+        }
+
+        llmCall.Activity?.SetTag("gen_ai.response.model", $"{response.Model}");
+        llmCall.Activity?.SetTag("gen_ai.response.finish_reasons", $"{response.StopReason}");
+        llmCall.Succeeded(
+            response.Usage.InputTokens,
+            response.Usage.OutputTokens,
+            response.StopReason == "refusal" ? "refused" : "ok");
 
         if (response.StopReason == "refusal")
         {

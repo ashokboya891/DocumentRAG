@@ -1,4 +1,5 @@
 using DocumentRAG.Models.Options;
+using DocumentRAG.Services.Observability;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 
@@ -35,6 +36,31 @@ public class ProposalService
     }
 
     public async Task<ProposeOutcome> ProposeDecisionAsync(
+        string userId, string userToken, int requestId, string? decision, string? reason, CancellationToken ct)
+    {
+        // Stage 9: ids and the decision TYPE only. Never the reason text, the title or the token.
+        using var activity = Telemetry.StartApproval("propose");
+        activity?.SetTag("procurement.request_id", requestId);
+
+        var outcome = await ProposeCoreAsync(userId, userToken, requestId, decision, reason, ct);
+
+        if (outcome.Proposal != null)
+        {
+            activity?.SetTag(Telemetry.Tags.ApprovalId, outcome.Proposal.Id);
+            activity?.SetTag(Telemetry.Tags.ApprovalDecision, outcome.Proposal.Decision);
+            Telemetry.EndApproval(activity, "propose", ProposalStatus.Pending);
+        }
+        else
+        {
+            // A refused proposal (bad decision, missing reason, unknown request) is the model's or user's
+            // mistake, not a system failure: counted, but the span stays OK.
+            Telemetry.EndApproval(activity, "propose", "Invalid");
+        }
+
+        return outcome;
+    }
+
+    private async Task<ProposeOutcome> ProposeCoreAsync(
         string userId, string userToken, int requestId, string? decision, string? reason, CancellationToken ct)
     {
         var cleanDecision = NormalizeDecision(decision);
@@ -93,11 +119,46 @@ public class ProposalService
     /// <summary>Returns the proposal after the attempt, or null when it is not this user's.</summary>
     public async Task<ActionProposal?> ConfirmAsync(string proposalId, string userId, string userToken, CancellationToken ct)
     {
+        // Stage 9: the span covers claim -> HTTP call to the Procurement app -> final status.
+        using var activity = Telemetry.StartApproval("confirm", proposalId);
+
+        try
+        {
+            var result = await ConfirmCoreAsync(proposalId, userId, userToken, activity, ct);
+            var status = result?.Status ?? "NotFound";
+
+            // Failed = we do not know if it arrived: a real failure. Stale / Refused = the app said no, by design.
+            Telemetry.EndApproval(activity, "confirm", status, failed: status == ProposalStatus.Failed);
+            return result;
+        }
+        catch (Exception ex)
+        {
+            Telemetry.RecordError(activity, ex);
+            Telemetry.EndApproval(activity, "confirm", "Error", failed: true);
+            throw;
+        }
+    }
+
+    private async Task<ActionProposal?> ConfirmCoreAsync(
+        string proposalId, string userId, string userToken, System.Diagnostics.Activity? activity, CancellationToken ct)
+    {
         var proposal = await _db.Proposals.AsNoTracking().FirstOrDefaultAsync(p => p.Id == proposalId && p.UserId == userId, ct);
 
         if (proposal == null)
         {
             return null;
+        }
+
+        activity?.SetTag(Telemetry.Tags.ApprovalDecision, proposal.Decision);
+        activity?.SetTag("procurement.request_id", proposal.RequestId);
+
+        // A retry: the earlier attempt failed (no answer). Same Idempotency-Key, so it is safe; count it.
+        var isRetry = proposal.Status == ProposalStatus.Failed;
+        activity?.SetTag(Telemetry.Tags.ApprovalRetry, isRetry);
+
+        if (isRetry)
+        {
+            Telemetry.Retries.Add(1, new KeyValuePair<string, object?>(Telemetry.Tags.Operation, "approval.confirm"));
         }
 
         // Failed = "we don't know if it arrived". Trying again is safe: the Idempotency-Key stays the same,
@@ -120,8 +181,12 @@ public class ProposalService
 
         if (won == 0)
         {
+            // Another click got there first: an EVENT on the span, the moment it happened.
+            activity?.AddEvent(new System.Diagnostics.ActivityEvent("approval.lost_race"));
             return await ReloadAsync(proposalId, ct);
         }
+
+        activity?.AddEvent(new System.Diagnostics.ActivityEvent("approval.claimed"));
 
         ProcurementReply reply;
 
@@ -133,6 +198,8 @@ public class ProposalService
         }
         catch (HttpRequestException ex)
         {
+            Telemetry.RecordError(activity, ex);
+
             // Unknown whether it arrived. Safe to retry later: the same Idempotency-Key is applied only once.
             await FinishAsync(proposalId, ProposalStatus.Failed, $"The Procurement app did not answer: {ex.Message}", ct);
             return await ReloadAsync(proposalId, ct);
@@ -153,11 +220,22 @@ public class ProposalService
             status = ProposalStatus.Refused;
         }
 
+        // The status code only: the body can contain request details.
+        activity?.SetTag("procurement.response_status", reply.StatusCode);
+
         await FinishAsync(proposalId, status, reply.Body, ct);
         return await ReloadAsync(proposalId, ct);
     }
 
     public async Task<ActionProposal?> CancelAsync(string proposalId, string userId, CancellationToken ct)
+    {
+        using var activity = Telemetry.StartApproval("cancel", proposalId);
+        var result = await CancelCoreAsync(proposalId, userId, ct);
+        Telemetry.EndApproval(activity, "cancel", result?.Status ?? "NotFound");
+        return result;
+    }
+
+    private async Task<ActionProposal?> CancelCoreAsync(string proposalId, string userId, CancellationToken ct)
     {
         DateTimeOffset? now = DateTimeOffset.UtcNow;
 

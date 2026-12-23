@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -225,6 +226,47 @@ public class PurchaseRequestsController : ControllerBase
     [HttpPost("{id:int}/decisions", Name = "DecidePurchaseRequest")]
     public async Task<IActionResult> Decide(int id, DecisionInput input, CancellationToken ct)
     {
+        // Observability: a child of the HTTP span (and, through traceparent, of FlowPilot's approval.confirm).
+        // Ids, stage, decision TYPE and outcome only: never the reason text or the Idempotency-Key.
+        using var activity = ProcurementTelemetry.Source.StartActivity("procurement.decide");
+
+        // The caller's free text never becomes a tag: unknown values would mean unlimited metric series.
+        var decisionType = input.Decision is "Approve" or "SendBack" or "Reject" ? input.Decision : "other";
+        activity?.SetTag("procurement.request_id", id);
+        activity?.SetTag("procurement.decision", decisionType);
+
+        var result = await DecideCoreAsync(id, input, ct);
+        var status = (result as Microsoft.AspNetCore.Mvc.Infrastructure.IStatusCodeActionResult)?.StatusCode ?? 200;
+
+        var outcome = status switch
+        {
+            200 when activity?.GetTagItem("procurement.idempotent_replay") is true => "replayed",
+            200 => "applied",
+            400 => "invalid",
+            403 => "forbidden",
+            404 => "not_found",
+            409 => "conflict",
+            428 => "missing_version",
+            _ => "other"
+        };
+
+        activity?.SetTag("procurement.outcome", outcome);
+
+        if (status >= 500)
+        {
+            activity?.SetStatus(ActivityStatusCode.Error, outcome);
+        }
+
+        ProcurementTelemetry.Decisions.Add(1,
+            new KeyValuePair<string, object?>("procurement.stage", activity?.GetTagItem("procurement.stage") ?? "unknown"),
+            new KeyValuePair<string, object?>("procurement.decision", decisionType),
+            new KeyValuePair<string, object?>("procurement.outcome", outcome));
+
+        return result;
+    }
+
+    private async Task<IActionResult> DecideCoreAsync(int id, DecisionInput input, CancellationToken ct)
+    {
         var idempotencyKey = Request.Headers["Idempotency-Key"].ToString();
 
         // 1. Same key as an earlier call: it was already applied. Answer the same, change nothing.
@@ -239,6 +281,8 @@ public class PurchaseRequestsController : ControllerBase
 
             if (earlier != null)
             {
+                // A retry of something already applied: the idempotency key did its job.
+                Activity.Current?.SetTag("procurement.idempotent_replay", true);
                 return Ok(new { message = "Already applied earlier (same Idempotency-Key). Nothing changed.", requestId = earlier.PurchaseRequestId, decision = earlier.Decision });
             }
         }
@@ -249,6 +293,8 @@ public class PurchaseRequestsController : ControllerBase
         {
             return NotFound(new { error = $"Purchase request {id} was not found, or you may not see it." });
         }
+
+        Activity.Current?.SetTag("procurement.stage", request.Stage);
 
         // 2. Is anybody allowed to decide at this stage, and is it this user?
         var role = Stages.RoleFor(request.Stage);

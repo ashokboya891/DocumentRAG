@@ -65,6 +65,8 @@ public class FileAgent
 
     public async Task<AgentResult> RunAsync(string question, CancellationToken ct)
     {
+        using var span = _run.StartSpan("FileAgent");
+
         _run.Question = question;
 
         var instructions = $"""

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using DocumentRAG.Services.Observability;
 using DocumentRAG.Services.SemanticKernel;
 using Microsoft.Extensions.AI;
 
@@ -159,23 +160,30 @@ public class AgentToolbox
             }
         }
 
-        // 2. Run it, or explain the mistake.
+        // 2. Run it, or explain the mistake. Stage 9: one "tool" span per call (name, outcome, result
+        //    length; never the arguments or the result, which can hold questions and document text).
         string result;
 
-        if (function == null)
+        // A name the model invented is recorded as "unknown": free text in a metric tag = unlimited series.
+        using (var toolSpan = Telemetry.StartToolCall(function?.Name ?? "unknown", "local"))
         {
-            var names = new List<string>();
-
-            foreach (var available in Available(allowActions))
+            if (function == null)
             {
-                names.Add(available.Name);
+                var names = new List<string>();
+
+                foreach (var available in Available(allowActions))
+                {
+                    names.Add(available.Name);
+                }
+
+                result = $"Error: there is no tool '{name}'. Available: {string.Join(", ", names)}.";
+            }
+            else
+            {
+                result = await RunAsync(function, arguments, ct);
             }
 
-            result = $"Error: there is no tool '{name}'. Available: {string.Join(", ", names)}.";
-        }
-        else
-        {
-            result = await RunAsync(function, arguments, ct);
+            toolSpan.Completed(result, isEmpty: result == DocumentSearchPlugin.NothingFound);
         }
 
         // 3. Write it in the diary, e.g. "calculate(expression: 12*150)".

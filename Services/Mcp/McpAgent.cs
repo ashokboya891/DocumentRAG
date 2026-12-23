@@ -1,6 +1,7 @@
 using System.Text;
 using DocumentRAG.Models.Options;
 using DocumentRAG.Services.Agents;
+using DocumentRAG.Services.Observability;
 using Microsoft.Agents.AI;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Options;
@@ -47,6 +48,8 @@ public class McpAgent
 
     public async Task<AgentResult> RunAsync(string question, CancellationToken ct)
     {
+        using var span = _run.StartSpan("McpAgent");
+
         _run.Question = question;
 
         // 1. Our own tools (reading only: no submit_request), checked by the toolbox as in 7.9.
@@ -65,7 +68,7 @@ public class McpAgent
         {
             var name = ToolName(allowed.Server, allowed.Tool.Name);
             mcpNames.Add(name);
-            agentTools.Add(new McpTracedFunction(allowed.Tool.WithName(name), allowed.Tool, _run, _options.MaxToolResultChars));
+            agentTools.Add(new McpTracedFunction(allowed.Tool.WithName(name), allowed.Tool, _run, _options.MaxToolResultChars, allowed.Server));
         }
 
         _run.Step("mcp", mcpNames.Count == 0
@@ -118,13 +121,15 @@ public class McpTracedFunction : DelegatingAIFunction
     private readonly McpClientTool _tool;
     private readonly AgentRun _run;
     private readonly int _maxChars;
+    private readonly string _server;
 
-    public McpTracedFunction(AIFunction renamed, McpClientTool tool, AgentRun run, int maxChars)
+    public McpTracedFunction(AIFunction renamed, McpClientTool tool, AgentRun run, int maxChars, string server = "")
         : base(renamed)
     {
         _tool = tool;
         _run = run;
         _maxChars = Math.Max(500, maxChars);
+        _server = server;
     }
 
     protected override async ValueTask<object?> InvokeCoreAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
@@ -132,15 +137,23 @@ public class McpTracedFunction : DelegatingAIFunction
         var call = $"{Name}({string.Join(", ", arguments.Select(a => $"{a.Key}: {a.Value}"))})";
         string text;
 
-        try
+        // Stage 9: our span; the MCP SDK adds its own "tools/call" client span as a child of it.
+        using (var toolSpan = Telemetry.StartToolCall(Name, "mcp", _server))
         {
-            var result = await _tool.CallAsync(arguments, cancellationToken: cancellationToken);
-            text = ToText(result, _maxChars);
-        }
-        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
-        {
-            // Returned as text, so the model can read the mistake and try again (same rule as AgentToolbox).
-            text = $"Error: {Name} failed: {ex.Message}";
+            try
+            {
+                var result = await _tool.CallAsync(arguments, cancellationToken: cancellationToken);
+                text = ToText(result, _maxChars);
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                Telemetry.RecordError(toolSpan.Activity, ex);
+
+                // Returned as text, so the model can read the mistake and try again (same rule as AgentToolbox).
+                text = $"Error: {Name} failed: {ex.Message}";
+            }
+
+            toolSpan.Completed(text);
         }
 
         _run.Step("tool", call, text);

@@ -95,6 +95,8 @@ public class AgentFrameworkService
     /// <summary>One agent = LLM + instructions + tools. The framework runs the whole tool loop.</summary>
     public async Task<AgentResult> AskAsync(string question, string? sessionId, CancellationToken ct)
     {
+        using var span = _run.StartSpan("AgentFramework");
+
         const string topic = "7.9 Agent Framework";
 
         // 1. The tools, wrapped so every call still goes through our toolbox checks.
@@ -197,6 +199,8 @@ public class AgentFrameworkService
     /// <summary>A workflow: a Writer agent and an Editor agent in sequence, over passages found by our search.</summary>
     public async Task<AgentResult> WorkflowAsync(string question, CancellationToken ct)
     {
+        using var span = _run.StartSpan("AgentFrameworkWorkflow");
+
         const string topic = "7.9 Agent Framework workflow";
 
         // 1. Retrieval stays in code: a small model sometimes "forgets" to search.

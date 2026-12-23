@@ -1,9 +1,11 @@
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
 using DocumentRAG.Models.Options;
 using DocumentRAG.Services.Auth;
+using DocumentRAG.Services.Observability;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 
@@ -15,18 +17,25 @@ namespace DocumentRAG.Services.FlowPilot;
 /// </summary>
 public class ShadowQueue
 {
-    private readonly Channel<int> _channel = Channel.CreateUnbounded<int>();
+    private readonly Channel<ShadowWork> _channel = Channel.CreateUnbounded<ShadowWork>();
 
+    /// <summary>
+    /// Stage 9: the current trace context travels WITH the item. A queue breaks the automatic flow of
+    /// Activity.Current, so without this the background review could not be connected to the webhook call.
+    /// </summary>
     public void Enqueue(int requestId)
     {
-        _channel.Writer.TryWrite(requestId);
+        _channel.Writer.TryWrite(new ShadowWork(requestId, Activity.Current?.Context ?? default));
     }
 
-    public IAsyncEnumerable<int> ReadAllAsync(CancellationToken ct)
+    public IAsyncEnumerable<ShadowWork> ReadAllAsync(CancellationToken ct)
     {
         return _channel.Reader.ReadAllAsync(ct);
     }
 }
+
+/// <summary>One queued shadow review, and the trace it was queued from (default when there was none).</summary>
+public readonly record struct ShadowWork(int RequestId, ActivityContext Origin);
 
 public class ShadowWorker : BackgroundService
 {
@@ -43,8 +52,17 @@ public class ShadowWorker : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        await foreach (var requestId in _queue.ReadAllAsync(stoppingToken))
+        await foreach (var work in _queue.ReadAllAsync(stoppingToken))
         {
+            var requestId = work.RequestId;
+
+            // Stage 9: background work starts its OWN trace (a "consumer" span) with a LINK to the webhook
+            // request that queued it. A link, not a parent: the webhook answered long ago, and one webhook
+            // trace staying "open" for minutes of background work would be misleading.
+            var links = work.Origin == default ? null : new[] { new ActivityLink(work.Origin) };
+            using var activity = Telemetry.Source.StartActivity("shadow.review", ActivityKind.Consumer, default(ActivityContext), links: links);
+            activity?.SetTag("procurement.request_id", requestId);
+
             try
             {
                 // A new scope per request: its own database context, LLM budget and diary.
@@ -54,6 +72,7 @@ public class ShadowWorker : BackgroundService
             }
             catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
             {
+                Telemetry.RecordError(activity, ex);
                 _logger.LogWarning("Shadow mode could not process request {Id}: {Message}", requestId, ex.Message);
             }
         }

@@ -2,6 +2,7 @@
 using System.Text.Json.Serialization;
 using DocumentRAG.Models;
 using DocumentRAG.Models.Options;
+using DocumentRAG.Services.Observability;
 using DocumentRAG.Services.Interfaces;
 using Microsoft.Extensions.Options;
 
@@ -90,18 +91,38 @@ public class OllamaChatService : IChatCompletionService
         if (options.JsonOutput)
             request["format"] = "json";
 
-        var response = await _httpClient.PostAsJsonAsync("api/chat", request, cancellationToken);
+        // Stage 9: a "chat <model>" span with the token counts Ollama reports. Never the prompt or the answer.
+        using var llmCall = Telemetry.StartLlmCall(ProviderName, _model);
+        OllamaChatResponse? result;
 
-        if (!response.IsSuccessStatusCode)
+        try
         {
-            var errorBody = await response.Content.ReadAsStringAsync(cancellationToken);
+            var response = await _httpClient.PostAsJsonAsync("api/chat", request, cancellationToken);
 
-            throw new HttpRequestException(
-                $"Ollama request failed: {(int)response.StatusCode} - {errorBody}");
+            if (!response.IsSuccessStatusCode)
+            {
+                var errorBody = await response.Content.ReadAsStringAsync(cancellationToken);
+
+                throw new HttpRequestException(
+                    $"Ollama request failed: {(int)response.StatusCode} - {errorBody}");
+            }
+
+            result = await response.Content
+                .ReadFromJsonAsync<OllamaChatResponse>(cancellationToken);
+
+            // Where generation time went, as span attributes (ms): model load, reading the prompt, writing.
+            llmCall.Activity?.SetTag("ollama.load_ms", Math.Round((result?.LoadDuration ?? 0) / 1e6));
+            llmCall.Activity?.SetTag("ollama.prompt_eval_ms", Math.Round((result?.PromptEvalDuration ?? 0) / 1e6));
+            llmCall.Activity?.SetTag("ollama.eval_ms", Math.Round((result?.EvalDuration ?? 0) / 1e6));
+
+            llmCall.Succeeded(result?.PromptEvalCount, result?.EvalCount,
+                string.IsNullOrWhiteSpace(result?.Message?.Content) ? "empty" : "ok");
         }
-
-        var result = await response.Content
-            .ReadFromJsonAsync<OllamaChatResponse>(cancellationToken);
+        catch (Exception ex)
+        {
+            llmCall.Failed(ex);
+            throw;
+        }
 
         var content = result?.Message?.Content;
 
@@ -118,7 +139,8 @@ public class OllamaChatService : IChatCompletionService
                 result.EvalDuration / 1e6);
         }
 
-        _logger.LogDebug("Ollama output: {Content}", content);
+        // Length only: model output can repeat document text (Stage 9 security rule).
+        _logger.LogDebug("Ollama output: {Length} characters.", content?.Length ?? 0);
 
         return string.IsNullOrWhiteSpace(content) ? fallback : content.Trim();
     }

@@ -277,6 +277,8 @@ public class MemoryAgent
 
     public async Task<AgentResult> ChatAsync(string userId, string message, CancellationToken ct)
     {
+        using var span = _run.StartSpan("MemoryAgent");
+
         // A secret is refused before it reaches the model, the history or the file.
         if (AgentMemoryStore.SharesSecret(message))
         {

@@ -1,4 +1,5 @@
 using DocumentRAG.Services.Agents;
+using DocumentRAG.Services.Observability;
 using DocumentRAG.Services.SemanticKernel;
 using Microsoft.Extensions.AI;
 using HttpOperationException = Microsoft.SemanticKernel.HttpOperationException;
@@ -56,6 +57,8 @@ public class ProcurementAgent
 
     public async Task<AgentResult> RunAsync(string question, FlowPilotUser user, CancellationToken ct)
     {
+        using var span = _run.StartSpan("ProcurementAgent");
+
         _run.Question = question;
 
         // 1. The tools, made for THIS user (their token goes with every call).
@@ -134,24 +137,31 @@ public class ProcurementAgent
                 var arguments = call.Arguments ?? new Dictionary<string, object?>();
                 string result;
 
-                if (operationId == null)
+                // Stage 9: one span per tool call. Read tools get an HTTP child span (and, through the
+                // traceparent header, a span in the Procurement app); write tools get an approval.propose child.
+                using (var toolSpan = Telemetry.StartToolCall(operationId ?? "unknown", "procurement"))
                 {
-                    result = $"Error: there is no tool '{call.Name}'. Available: {string.Join(", ", functions.Keys)}.";
-                }
-                else if (_tools.IsWrite(operationId))
-                {
-                    result = await ProposeAsync(operationId, arguments, user, ct);
-
-                    if (!result.StartsWith("Error", StringComparison.Ordinal))
+                    if (operationId == null)
                     {
-                        proposal = LastProposal;
+                        result = $"Error: there is no tool '{call.Name}'. Available: {string.Join(", ", functions.Keys)}.";
                     }
-                }
-                else
-                {
-                    // Small models send "1" for a number: convert to the types the Swagger file declares.
-                    arguments = MatchSchemaTypes(arguments, functions[operationId]);
-                    result = await RunReadAsync(functions[operationId], arguments, ct);
+                    else if (_tools.IsWrite(operationId))
+                    {
+                        result = await ProposeAsync(operationId, arguments, user, ct);
+
+                        if (!result.StartsWith("Error", StringComparison.Ordinal))
+                        {
+                            proposal = LastProposal;
+                        }
+                    }
+                    else
+                    {
+                        // Small models send "1" for a number: convert to the types the Swagger file declares.
+                        arguments = MatchSchemaTypes(arguments, functions[operationId]);
+                        result = await RunReadAsync(functions[operationId], arguments, ct);
+                    }
+
+                    toolSpan.Completed(result);
                 }
 
                 _run.Step("tool", $"{call.Name}({Describe(arguments)})", result);

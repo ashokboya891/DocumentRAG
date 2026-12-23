@@ -92,6 +92,8 @@ public class AutonomousAgent
 
     public async Task<AgentResult> RunAsync(string goal, CancellationToken ct)
     {
+        using var span = _run.StartSpan("AutonomousAgent");
+
         var done = new List<FinishedTask>();
 
         // 1. Make the checklist.

@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using DocumentRAG.Services.Observability;
 using Microsoft.Extensions.AI;
 
 namespace DocumentRAG.Services.Agents;
@@ -18,13 +19,38 @@ public class AgentChatClient : DelegatingChatClient
         _run = run;
     }
 
-    public override Task<ChatResponse> GetResponseAsync(
+    public override async Task<ChatResponse> GetResponseAsync(
         IEnumerable<ChatMessage> messages,
         ChatOptions? options = null,
         CancellationToken cancellationToken = default)
     {
         _run.SpendLlmCall();
-        return base.GetResponseAsync(messages, WithLimits(options), cancellationToken);
+
+        // Stage 9: the span ("chat <model>", with token usage) comes from the OpenTelemetryChatClient
+        // inside; here only the same llm.* metrics the Ollama and Claude services record.
+        var metadata = InnerClient.GetService<ChatClientMetadata>();
+        var provider = metadata?.ProviderName ?? "unknown";
+        var start = System.Diagnostics.Stopwatch.GetTimestamp();
+
+        try
+        {
+            var response = await base.GetResponseAsync(messages, WithLimits(options), cancellationToken);
+
+            Telemetry.RecordLlmMetrics(
+                provider,
+                response.ModelId ?? options?.ModelId ?? metadata?.DefaultModelId ?? "unknown",
+                "ok",
+                Telemetry.ElapsedMs(start),
+                response.Usage?.InputTokenCount,
+                response.Usage?.OutputTokenCount);
+
+            return response;
+        }
+        catch (Exception)
+        {
+            Telemetry.RecordLlmMetrics(provider, options?.ModelId ?? metadata?.DefaultModelId ?? "unknown", "error", Telemetry.ElapsedMs(start), null, null);
+            throw;
+        }
     }
 
     public override async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(

@@ -64,6 +64,8 @@ public class ToolCallingAgent
 
     public async Task<AgentResult> RunAsync(string question, CancellationToken ct)
     {
+        using var span = _run.StartSpan("ToolCallingAgent");
+
         _run.Question = question;
         var mayAct = MayAct(question);
 

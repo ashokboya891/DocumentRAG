@@ -176,7 +176,7 @@ public sealed class McpClientHub : IAsyncDisposable
 
                 _logger.LogInformation(
                     "MCP: connected to '{Server}' ({Implementation} {Version}).",
-                    name, client.ServerInfo.Name, client.ServerInfo.Version);
+                    name, client.ServerInfo?.Name, client.ServerInfo?.Version);
 
                 return client;
             }

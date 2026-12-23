@@ -3,6 +3,7 @@ using DocumentRAG.Models;
 using DocumentRAG.Models.Options;
 using DocumentRAG.Services.Interfaces;
 using DocumentRAG.Services.SemanticKernel;
+using DocumentRAG.Services.Observability;
 using Microsoft.Extensions.Options;
 
 namespace DocumentRAG.Services.Agents;
@@ -42,7 +43,9 @@ public class AgentRun
     private readonly Stopwatch _timer = Stopwatch.StartNew();
     private readonly List<AgentStep> _steps = new List<AgentStep>();
     private readonly List<string> _evidence = new List<string>();
+    private readonly Stack<AgentSpan> _spans = new Stack<AgentSpan>();
     private int _llmCalls;
+    private bool _budgetExceeded;
 
     public AgentRun(IOptions<AgentOptions> options, AgentTrace trace)
     {
@@ -88,6 +91,50 @@ public class AgentRun
         }
     }
 
+    /// <summary>
+    /// Stage 9: starts the "agent.run" span. Use it at the top of an agent's RunAsync:
+    ///   using var span = _run.StartSpan("ReAct");
+    /// Every LLM call, tool call and HTTP call made while it is open becomes its child.
+    /// Started inside the agent's own async method on purpose: Activity.Current flows DOWN into
+    /// awaited calls, but a value set inside a constructor or a finished async call is lost.
+    /// </summary>
+    public AgentSpan StartSpan(string agentName)
+    {
+        var span = new AgentSpan(agentName, () => LlmCalls, StepCount, OnSpanEnded);
+
+        lock (_lock)
+        {
+            _spans.Push(span);
+        }
+
+        return span;
+    }
+
+    private int StepCount()
+    {
+        lock (_lock)
+        {
+            return _steps.Count;
+        }
+    }
+
+    /// <summary>A nested agent (e.g. one the router started) hands its outcome to the outer span.</summary>
+    private void OnSpanEnded(AgentSpan span)
+    {
+        lock (_lock)
+        {
+            if (_spans.Count > 0 && ReferenceEquals(_spans.Peek(), span))
+            {
+                _spans.Pop();
+            }
+
+            if (_spans.Count > 0 && _spans.Peek().Outcome == null)
+            {
+                _spans.Peek().Outcome = span.Outcome;
+            }
+        }
+    }
+
     /// <summary>Writes one line in the diary.</summary>
     public void Step(string kind, string detail, string? result = null)
     {
@@ -118,6 +165,14 @@ public class AgentRun
         {
             // Undo the count: this call is not made.
             Interlocked.Decrement(ref _llmCalls);
+
+            // A span EVENT: a moment inside a span ("this happened at 12.3 s"), not a span of its own.
+            _budgetExceeded = true;
+            Activity.Current?.AddEvent(new ActivityEvent("agent.budget_exceeded", tags: new ActivityTagsCollection
+            {
+                ["agent.llm_call_limit"] = limit
+            }));
+
             throw new AgentBudgetExceededException(limit);
         }
     }
@@ -142,6 +197,13 @@ public class AgentRun
         }
 
         Step("guard", $"Answer blocked: {string.Join(", ", invented)} not found in any tool result", answer);
+
+        // Only HOW MANY numbers were blocked: the numbers themselves may be business data.
+        Activity.Current?.AddEvent(new ActivityEvent("agent.guard_blocked", tags: new ActivityTagsCollection
+        {
+            ["agent.blocked_numbers"] = invented.Count
+        }));
+
         return PromptTemplates.NotFoundAnswer;
     }
 
@@ -171,6 +233,17 @@ public class AgentRun
             {
                 sources.Add(new SkSource(number, source.FileName, source.ChunkIndex, source.ParentChunkIndex));
                 number++;
+            }
+        }
+
+        // Stage 9: the outcome of the open agent span (answered / not_found / budget_exceeded).
+        lock (_lock)
+        {
+            if (_spans.Count > 0)
+            {
+                _spans.Peek().Outcome = _budgetExceeded
+                    ? "budget_exceeded"
+                    : answer == PromptTemplates.NotFoundAnswer ? "not_found" : "answered";
             }
         }
 

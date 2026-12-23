@@ -6,6 +6,7 @@ using DocumentRAG.Services;
 using DocumentRAG.Services.Agents;
 using DocumentRAG.Services.FlowPilot;
 using DocumentRAG.Services.Mcp;
+using DocumentRAG.Services.Observability;
 using DocumentRAG.Services.Interfaces;
 using DocumentRAG.Services.SemanticKernel;
 using Microsoft.SemanticKernel;
@@ -31,6 +32,9 @@ try
     ValidateProvider(llmOptions.JudgeProvider, "Llm:JudgeProvider");
 
     builder.Services.AddControllers();
+
+    // ---------------- Observability (Stage 9): OpenTelemetry traces, metrics, logs ----------------
+    builder.AddDocumentRagTelemetry();
 
     // ---------------- Infrastructure clients ----------------
     builder.Services.AddHttpClient<IQdrantService, QdrantService>(client =>
@@ -211,6 +215,7 @@ try
         app.UseSwaggerUI();
     }
 
+    app.UseTraceIdHeader();
     app.UseHttpsRedirection();
     app.UseRateLimiter();
     // Who are you (reads the JWT), then: may you do this ([Authorize]).

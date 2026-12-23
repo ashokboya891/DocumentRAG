@@ -53,6 +53,8 @@ public class AgenticRagAgent
 
     public async Task<AgentResult> RunAsync(string question, CancellationToken ct)
     {
+        using var span = _run.StartSpan("AgenticRagAgent");
+
         // This agent grades and rewrites by itself (visibly), so the search tool must not.
         _run.SearchChecksResults = false;
 

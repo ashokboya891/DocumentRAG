@@ -59,6 +59,8 @@ public class MultiAgentTeam
 
     public async Task<AgentResult> RunAsync(string question, CancellationToken ct)
     {
+        using var span = _run.StartSpan("MultiAgentTeam");
+
         // ---- 1. SUPERVISOR: split the question and hand out the parts ----
         var tasks = await SuperviseAsync(question, ct);
 

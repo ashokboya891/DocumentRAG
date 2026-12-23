@@ -14,6 +14,9 @@ var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddControllers();
 
+// ---------------- Observability: OpenTelemetry (continues FlowPilot's traces) ----------------
+builder.AddProcurementTelemetry();
+
 // ---------------- Database (SQLite file, created on first start) ----------------
 var connectionString = builder.Configuration.GetConnectionString("Procurement") ?? "Data Source=App_Data/procurement.db";
 Directory.CreateDirectory(Path.Combine(builder.Environment.ContentRootPath, "App_Data"));
@@ -122,6 +125,7 @@ if (app.Environment.IsDevelopment())
     app.UseSwaggerUI();
 }
 
+app.UseTraceIdHeader();
 app.UseHttpsRedirection();
 app.UseAuthentication();
 app.UseAuthorization();

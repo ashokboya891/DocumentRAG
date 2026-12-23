@@ -39,6 +39,8 @@ public class PlanningAgent
 
     public async Task<AgentResult> RunAsync(string question, CancellationToken ct)
     {
+        using var span = _run.StartSpan("PlanningAgent");
+
         // 1. PLAN
         var plan = await PlanAsync($"Question: {question}", ct);
 

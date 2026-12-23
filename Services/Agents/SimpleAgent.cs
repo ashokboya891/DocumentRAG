@@ -33,6 +33,8 @@ public class SimpleAgent
 
     public async Task<AgentResult> RunAsync(string question, CancellationToken ct)
     {
+        using var span = _run.StartSpan("SimpleAgent");
+
         _run.Question = question;
 
         // 1. PERCEIVE

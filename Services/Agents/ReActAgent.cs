@@ -37,6 +37,8 @@ public class ReActAgent
 
     public async Task<AgentResult> RunAsync(string question, CancellationToken ct)
     {
+        using var span = _run.StartSpan("ReActAgent");
+
         _run.Question = question;
 
         // The notebook is everything done so far. The LLM remembers nothing by itself,

@@ -488,3 +488,27 @@ POST {{host}}/agents/mcp
 Content-Type: application/json
 
 { "question": "Which files are in the allowed folder? Then tell me what the travel policy says about hotel stays." }
+
+### =============== 12. Observability (Stage 9, docs/Observability-Guide.md) ===============
+### Every response has an X-Trace-Id header: put it in the URLs below. Development only.
+
+### 12.1 Recent traces (newest first)
+GET {{host}}/telemetry/traces?limit=20
+
+### 12.2 One trace as a waterfall (replace the id)
+GET {{host}}/telemetry/traces/PUT-TRACE-ID-HERE/tree
+
+### 12.3 One trace: every span with attributes and events, plus its log lines
+GET {{host}}/telemetry/traces/PUT-TRACE-ID-HERE
+
+### 12.4 Slowest LLM calls (name=tool for tools, name=agent.run for agent runs)
+GET {{host}}/telemetry/slow?name=chat&top=5
+
+### 12.5 Failed spans
+GET {{host}}/telemetry/errors
+
+### 12.6 Current metrics (agent.runs, llm.tokens, tool.calls, approval.events, http.*)
+GET {{host}}/telemetry/metrics
+
+### 12.7 Forget everything kept in memory
+DELETE {{host}}/telemetry

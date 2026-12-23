@@ -1,5 +1,6 @@
 ﻿using System.ClientModel;
 using DocumentRAG.Models.Options;
+using DocumentRAG.Services.Observability;
 using Microsoft.Extensions.AI;
 
 namespace DocumentRAG.Services.Agents;
@@ -32,7 +33,13 @@ public static class AgentServiceRegistration
             model = llm.Ollama.ChatModel;
         }
 
-        IChatClient client = openAiClient.GetChatClient(model).AsIChatClient();
+        // Stage 9: Microsoft.Extensions.AI's built-in OpenTelemetry layer: one "chat <model>" span per call
+        // with the gen_ai.* attributes (model, token usage, finish reason). EnableSensitiveData stays FALSE:
+        // true would put every prompt and answer into the trace.
+        IChatClient client = openAiClient.GetChatClient(model).AsIChatClient()
+            .AsBuilder()
+            .UseOpenTelemetry(sourceName: Telemetry.GenAiSourceName, configure: otel => otel.EnableSensitiveData = false)
+            .Build();
 
         // ---- Shared by all requests (singleton) ----
         services.AddSingleton<ApprovalStore>();
