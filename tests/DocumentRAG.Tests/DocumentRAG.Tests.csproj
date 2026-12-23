@@ -11,6 +11,9 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\DocumentRAG.csproj" />
+    <!-- Security suite: the REAL Procurement API runs in memory (WebApplicationFactory), so its role,
+         ownership, version and idempotency rules are tested as they are, not as a mock pretends. -->
+    <ProjectReference Include="..\..\ProcurementDemo\ProcurementDemo.csproj" />
   </ItemGroup>
 
   <ItemGroup>

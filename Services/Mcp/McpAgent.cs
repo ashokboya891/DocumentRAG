@@ -171,8 +171,14 @@ public class McpTracedFunction : DelegatingAIFunction
     {
         var text = new StringBuilder();
 
-        foreach (var block in result.Content)
+        // A malformed server can send no "content" at all (null after deserialisation): treat it as empty.
+        foreach (var block in result.Content ?? [])
         {
+            if (block == null)
+            {
+                continue;
+            }
+
             if (block is TextContentBlock textBlock)
             {
                 text.AppendLine(textBlock.Text);

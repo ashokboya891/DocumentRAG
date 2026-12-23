@@ -24,6 +24,9 @@ public class ProposalService
 {
     public const string DecideOperation = "DecidePurchaseRequest";
 
+    /// <summary>Same limit as the Procurement app's DecisionInput.Reason.</summary>
+    public const int MaxReasonLength = 500;
+
     private readonly FlowPilotDbContext _db;
     private readonly ProcurementClient _procurement;
     private readonly FlowPilotOptions _options;
@@ -73,6 +76,13 @@ public class ProposalService
         if (cleanDecision != "Approve" && string.IsNullOrWhiteSpace(reason))
         {
             return new ProposeOutcome { Error = $"Error: {cleanDecision} needs a reason. Ask the user for the reason." };
+        }
+
+        // The Procurement app accepts at most 500 characters. Refuse now, instead of a proposal the user confirms
+        // and that then fails: a model can also pad the reason with text it read somewhere.
+        if (reason != null && reason.Trim().Length > MaxReasonLength)
+        {
+            return new ProposeOutcome { Error = $"Error: the reason is too long (at most {MaxReasonLength} characters)." };
         }
 
         // Read the request AS THE USER: what they can see is what they decide on.

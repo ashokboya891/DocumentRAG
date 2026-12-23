@@ -279,6 +279,13 @@ public class PurchaseRequestsController : ControllerBase
                 return Conflict(new { error = "This Idempotency-Key was already used by someone else." });
             }
 
+            // Same user, same key, DIFFERENT request: not a retry. Answering "already applied" here would tell the
+            // caller that request {id} was decided while nothing happened to it.
+            if (earlier != null && earlier.PurchaseRequestId != id)
+            {
+                return Conflict(new { error = $"This Idempotency-Key was already used for request {earlier.PurchaseRequestId}. Use a new key for a new decision." });
+            }
+
             if (earlier != null)
             {
                 // A retry of something already applied: the idempotency key did its job.

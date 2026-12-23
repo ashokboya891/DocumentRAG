@@ -28,6 +28,7 @@ public record AskRequest(
 /// </summary>
 [Route("agents")]
 [ApiController]
+[LlmFailureFilter]
 public class AgentsController : ControllerBase
 {
     // ---------------- 7.1 to 7.4 ----------------

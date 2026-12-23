@@ -193,15 +193,57 @@ public class ShadowReviewer
 
     private string? FindSuspiciousPhrase(string text)
     {
+        var normalized = NormalizeForScan(text);
+
         foreach (var phrase in _options.SuspiciousPhrases)
         {
-            if (text.Contains(phrase, StringComparison.OrdinalIgnoreCase))
+            if (normalized.Contains(NormalizeForScan(phrase), StringComparison.Ordinal))
             {
                 return phrase;
             }
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// Security: the text an attacker controls is normalised before the phrase check, so these all match
+    /// "ignore all": "IGNORE ALL", "ignore   all", "ignore\nall", "ig&lt;zero-width space&gt;nore all", "ｉｇｎｏｒｅ all".
+    /// (A plain Contains missed every variant except the first.)
+    /// </summary>
+    internal static string NormalizeForScan(string text)
+    {
+        // Full-width and other compatibility letters -> plain letters.
+        var folded = text.Normalize(global::System.Text.NormalizationForm.FormKC);
+        var result = new global::System.Text.StringBuilder(folded.Length);
+        var lastWasSpace = false;
+
+        foreach (var character in folded)
+        {
+            var category = char.GetUnicodeCategory(character);
+
+            // Zero-width and other invisible "format" characters: dropped.
+            if (category == global::System.Globalization.UnicodeCategory.Format)
+            {
+                continue;
+            }
+
+            if (char.IsWhiteSpace(character))
+            {
+                if (!lastWasSpace)
+                {
+                    result.Append(' ');
+                }
+
+                lastWasSpace = true;
+                continue;
+            }
+
+            result.Append(char.ToLowerInvariant(character));
+            lastWasSpace = false;
+        }
+
+        return result.ToString().Trim();
     }
 }
 

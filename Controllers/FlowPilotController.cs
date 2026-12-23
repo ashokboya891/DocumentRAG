@@ -21,6 +21,7 @@ public record ProcurementEvent(string Type, int RequestId, string Stage, int Con
 [ApiController]
 [Route("flowpilot")]
 [Authorize]
+[LlmFailureFilter]
 public class FlowPilotController : ControllerBase
 {
     // ---------------- Steps 3-5: the assistant ----------------
