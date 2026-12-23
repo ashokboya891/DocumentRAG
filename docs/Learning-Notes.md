@@ -51,8 +51,8 @@ One hour a day. One idea at a time. Read this before each session.
 **What's missing is the "production shell" around the AI.** Real systems have it; mine doesn't yet. Learn these in order:
 
 - [ ] **1. Streaming + Angular chat screen.** Words appear one by one, like ChatGPT. Quick win, close to my Angular skills.
-- [ ] **2. Observability (watching the system).** Log every request: which chunks were found, tokens used, cost, time taken, which tools the agent called. Tools: OpenTelemetry, Langfuse. (I already have a start: `AgentTrace`.)
-- [ ] **3. Security.**
+- [x] **2. Observability (watching the system).** Log every request: which chunks were found, tokens used, cost, time taken, which tools the agent called. Tools: OpenTelemetry, Langfuse. (I already have a start: `AgentTrace`.) → **Done 2026-12-22 with OpenTelemetry (Part 7, Stage 9).**
+- [ ] **3. Security.** → **Partly done:** JWT login for FlowPilot (Part 6), plus a 57-scenario security test suite including prompt injection (Part 7, Stage 10). Still open: login on the old pages, per-user document permissions, hiding private data.
   - Login (`[Authorize]`, there is none yet).
   - Per-user document permissions: HR must not see Finance documents. Each chunk gets a "who can see this" tag, and search filters by it.
   - Prompt-injection defence: a document that says "ignore your instructions" must not take control. Hide private data (phone numbers, emails).
@@ -62,7 +62,7 @@ One hour a day. One idea at a time. Read this before each session.
   - Durable storage: agent memory is in RAM + a JSON file, and the cache is in-memory. Move them to SQL / Redis so nothing is lost on restart or with 2 servers.
   - Background ingestion queue: big PDFs are processed in the background, not while the user waits.
 - [ ] **5. Docker + Azure deployment.** Azure OpenAI and Azure AI Search are the cloud versions of Ollama and Qdrant.
-- [ ] **6. MCP (Model Context Protocol).** The standard way to give agents tools. Turn my document search into an MCP server that Claude or VS Code can use.
+- [x] **6. MCP (Model Context Protocol).** The standard way to give agents tools. Turn my document search into an MCP server that Claude or VS Code can use. → **Done 2026-12-22, server AND client (Part 7, Stage 8).**
 - [ ] **7. Later topics:** GraphRAG (knowledge graphs), multimodal RAG (images and tables in PDFs), fine-tuning small models.
 
 **Goal:** steps 1–4 done = a portfolio project I can explain in an interview.
@@ -1766,6 +1766,12 @@ So Claude tested every prompt variant on **4 cases at once** (straight on Ollama
 
 19. The London bug: the agent found USD 200 × 3 = 600, but the WRITER (which sees only the facts, not the thoughts) said "not found", because "London" isn't in the facts. Too strict → false "not found"; too loose → invented answers. A prompt rule + an example did NOT fix it (tested 4 wordings straight on Ollama). Fix part 1: give the writer the worker's last thought as a "researcher's draft" to CHECK (not a fact, placed AFTER the facts). Fix part 2: the real prompt had 3 chunks, 2 of them noise, so the search now keeps only the chunk holding the grader's proof. Test with the REAL prompt. The number guard still checks against the facts only. Read the steps to find which part failed.
 
+20. MCP (Stage 8): USB-C for AI tools. Host (the AI app) → client (one connection) → server (offers tools / resources / prompts). The model picks tools, the host loads resources, the user picks prompts. JSON-RPC over stdio or HTTP: initialize → tools/list → tools/call. My app is BOTH: server (`/mcp`, read-only search) and client (`McpClientHub` + `McpAgent`). A remote tool is just an `AIFunction`. Only read-only tools are used unless allow-listed; results are data, not orders.
+
+21. Observability (Stage 9): metrics say THAT something is wrong, traces say WHERE, logs say WHY. Trace = one request, span = one timed step, event = a moment in a span. `traceparent` carries the trace id between apps; a queue needs the context carried by hand (span LINK). Tokens on every `chat` span. Never record prompts, documents, tokens, keys or exception messages; tags only from fixed lists. `X-Trace-Id` lets support find the story.
+
+22. Security suite (Stage 10): the scripted LLM plays the attacker; the real code must still stop it, and the test checks the FINAL STATE. 57 scenarios, 32 attacks blocked, 8 real holes found and fixed (the big ones: injected text triggering an approval → only the user's own words may ask for a decision; a look-alike tool name → exact names only; LLM down → 503, not a stack trace). The mutation check proves the tests bite: remove the fix → the test fails.
+
 ## Part 4: Open questions for later
 
 - **FIRST THING NEXT SESSION (required fix):** in the tool-calling agent (`ToolCallingAgent.cs`, line 211), when the answer used ONLY our C# tools (date, calculate) and NO document search, keep the model's own answer (number guard still checks it) instead of the literal writer. The writer is only for document answers. Test with 7 phrasings: "What is today's date?", "what day is it?", "date pls", "Which day of the week is it today?", "What's the date right now?", "is it 16th today?", "what is the current date and day". Then C7, C7b, C3, C4, C13 as regression.
@@ -1920,3 +1926,245 @@ So Claude tested every prompt variant on **4 cases at once** (straight on Ollama
 **Python half:** continue the Part 5 plan. Optional practice: the "review checker" loop exercise (plain checks on a dict, print Approve / SendBack + problems).
 
 **Later, only if the core works:** MCP, a second app, OpenTelemetry, a queue for shadow jobs, a cloud model.
+→ **Update 2026-12-23:** MCP, OpenTelemetry and a security test suite are now built. See Part 7.
+
+---
+
+## Part 7: After FlowPilot: MCP, observability, security (built 2026-12-22/23)
+
+Three steps, each on its own branch, each built on the one before:
+
+```
+feature/flowpilot-lite → feature/mcp → feature/observability → feature/security-evals
+                         (Stage 8)     (Stage 9)               (Stage 10)
+```
+
+| Stage | Branch | Status | Full guide |
+|---|---|---|---|
+| 8. MCP | `feature/mcp` | pushed (062dd0c) | `docs/MCP-Guide.md` |
+| 9. Observability | `feature/observability` | pushed (4b7a769) | `docs/Observability-Guide.md` |
+| 10. Security + evaluation | `feature/security-evals` | built and tested, **NOT committed yet** | `docs/Security-Evaluation-Report.md` |
+
+**How to study this part:** one stage per session. Read the short notes here, open the files in the "read in this order" list, put one breakpoint, run one request or test. Then answer the quick-check questions out loud.
+
+**On this laptop (no Docker, Ollama or Qdrant):** Stage 10 runs fully (the tests need nothing installed). Stage 9: the in-app viewer works and shows *failed* LLM calls well. Stage 8: the MCP server starts, but real searches need Qdrant and Ollama.
+
+---
+
+### Stage 8: MCP (Model Context Protocol)
+
+#### 8.1 The whole idea in one statement ⭐
+MCP is **USB-C for AI tools**: write a tool once as an **MCP server**, and any **MCP host** (Claude Code, VS Code, Cursor, my own agent) can use it without new code.
+
+#### 8.2 The three roles
+- **Host** = the AI app the user talks to (Claude Code, or my `/agents/mcp` agent).
+- **Client** = one connection from the host to one server (`McpClientHub`).
+- **Server** = a program that offers tools (my `/mcp` endpoint, or the official filesystem server).
+
+A server offers 3 things, each decided by someone different:
+- **Tools:** the **model** decides to call them (`search_documents`, `list_documents`).
+- **Resources:** the **host or user** loads them as context (`docs://documents`).
+- **Prompts:** the **user** picks them like slash commands (`policy_question`).
+
+The messages are JSON-RPC 2.0. Transport = **stdio** (the host starts the server as a child process) or **Streamable HTTP** (the server has a URL). The flow: `initialize` → `tools/list` → `tools/call`.
+
+#### 8.3 What I built: both halves
+- **Part A, my app as a SERVER:** `Services/Mcp/DocumentMcpServer.cs`. Attributes turn plain C# methods into MCP tools. They call the same `DocumentSearchPlugin` as Semantic Kernel, so it's **one search pipeline with three doors** (SK, agents, MCP). Only reading tools, marked `ReadOnly`. A JWT is needed outside Development.
+- **Part B, my app as a CLIENT:** `Services/Mcp/McpClientHub.cs` connects to the servers in `appsettings.json` → `Mcp:Clients`. `Services/Mcp/McpAgent.cs` gives their tools to an Agent Framework agent. An `McpClientTool` **is** an `AIFunction`, so the agent can't tell a remote tool from a local one.
+
+#### 8.4 Safety lives in C#, not in the prompt (again) ⭐
+1. **Allow-list:** only tools the server marks `readOnlyHint: true` are used, unless I name a tool in `AllowedTools` on purpose.
+2. **Tool results are data**, not instructions. The number guard from Stage 7 still checks the answer.
+3. **Size limit** on results (`MaxToolResultChars`).
+4. **Isolation:** a server that is down removes only its own tools.
+5. **Names:** `<server>__<tool>`, so two servers can't both own `search_documents`.
+
+#### 8.5 Read in this order
+1. `Services/Mcp/DocumentMcpServer.cs` (server: tools, resources, prompts)
+2. `Services/Mcp/McpClientHub.cs`, method `Decide` (which remote tools are allowed and why)
+3. `Services/Mcp/McpAgent.cs` (the agent that uses them)
+4. `appsettings.json`, section `Mcp`
+
+#### 8.6 Try it
+- `GET /agents/mcp/servers`: which servers are connected and which tools are allowed.
+- Without any AI: `npx @modelcontextprotocol/inspector` → Streamable HTTP → `http://localhost:5017/mcp` → List Tools.
+- In Claude Code: `claude mcp add --transport http documentrag http://localhost:5017/mcp`.
+
+#### 8.7 Lessons learned
+- **The MCP SDK 2.5 dropped .NET 9**, so I use 2.4.1. Always check which .NET version a package supports before upgrading.
+- `dotnet add package` hung on the slow network. Editing the `.csproj` and then running `dotnet restore` worked.
+
+#### 8.8 Quick check (answer out loud)
+1. What's the difference between an MCP tool and an MCP resource? (Who decides to use it?)
+2. Why is a remote write tool blocked unless it is named in `AllowedTools`?
+3. Why is `search_documents` on the MCP server the same code as the SK plugin?
+
+---
+
+### Stage 9: Observability with OpenTelemetry
+
+#### 9.1 The whole idea in one statement ⭐
+**Metrics tell me something is wrong, traces tell me where, logs tell me why.** OpenTelemetry is the standard way to collect all three. I write the code once and can send the data to any tool (Jaeger, Aspire Dashboard, Azure Monitor) by changing settings.
+
+#### 9.2 The five words
+- **Trace:** the whole story of ONE request, across every service, with one 32-character **trace id**.
+- **Span:** one timed step inside a trace (name, duration, status, parent). In .NET a span is an `Activity`.
+- **Event:** a moment inside a span, with no duration (`agent.budget_exceeded`, `approval.claimed`).
+- **Metric:** a number added up over many requests (`llm.tokens`, `tool.calls{outcome=error}`). Cheap, good for dashboards and alerts.
+- **Log:** a text line. With OTel each line carries its trace id, so I can find all lines of one request.
+
+#### 9.3 What is traced
+- Every HTTP request (both apps).
+- `agent.run <Agent>`: one line at the top of each of the 13 agents (`AgentRun.StartSpan`).
+- `chat <model>`: every LLM call, with **token counts** (`gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`).
+- `tool <name>`: local, MCP and Swagger tools, with outcome ok/empty/error.
+- `approval.propose / confirm / cancel / decide`, and `procurement.decide` in ProcurementDemo.
+- Failures: status `Error` + `error.type` (the exception TYPE only). Retries show up as repeated child spans.
+
+#### 9.4 One trace id across two apps (distributed tracing) ⭐
+- HttpClient automatically adds the W3C header **`traceparent: 00-<trace id>-<parent span id>-01`**, and ASP.NET Core reads it. So FlowPilot → ProcurementDemo → the webhook back to FlowPilot is **one trace**.
+- **Queues break this.** `Activity.Current` travels through `await`, not through a `Channel`. So `ShadowQueue` stores the context with each item, and the background review starts a NEW trace with a **link** back. It's a link and not a parent, because the webhook request finished long before.
+- Both apps return an **`X-Trace-Id`** header. A user who says "it failed" sends this id, and support finds the whole story.
+
+#### 9.5 Security: what is NEVER recorded ⭐
+- No prompts, answers, document text, tool arguments or tool results. Only counts, lengths and outcomes.
+- No JWTs, API keys, passwords or Idempotency-Keys. `SensitiveDataProcessor` removes secret-looking attributes and replaces anything that looks like a JWT or `Bearer ...`.
+- No exception messages (they can contain data). Only the type.
+- No business data (reasons, titles, amounts). Only ids, stage, decision TYPE and outcome.
+- **Metric tags come from a fixed list.** A tool name the model invented becomes `unknown`. Free text as a tag would create unlimited series (a "cardinality explosion").
+- The tests check this with a fake JWT and a "CONFIDENTIAL" marker that must never appear in any span.
+
+#### 9.6 Read in this order
+1. `Services/Observability/Telemetry.cs` (the ActivitySource, Meter, all metrics, the helper scopes)
+2. `Services/Observability/TelemetryRegistration.cs` (setup: sources, exporters, processors, `X-Trace-Id`)
+3. `Services/Agents/AgentRun.cs` → `StartSpan` (how one line traces an agent)
+4. `Services/Observability/SensitiveDataProcessor.cs` (the cleaner)
+5. `Services/FlowPilot/ShadowService.cs` (the span link through the queue)
+6. `ProcurementDemo/Services/ProcurementTelemetry.cs` (the other app's side)
+7. Tests: `tests/DocumentRAG.Tests/Unit/TelemetryTests.cs`
+
+#### 9.7 Try it (no install needed)
+Run the app, make a request (it fails without Ollama, which is good practice), then:
+- `GET /telemetry/traces` → pick a trace id → `GET /telemetry/traces/{id}/tree` (a text waterfall).
+- `GET /telemetry/errors`, `GET /telemetry/slow?name=chat`, `GET /telemetry/metrics`.
+- Without Ollama I saw `chat llama3.2:3b` with **4 child POSTs of ~4 s each** = the client retrying a dead server. That's what retries look like in a trace.
+
+#### 9.8 Lessons learned
+- **OpenTelemetry 1.21+ dropped .NET 9**, so I use 1.20.x. (Same lesson as MCP.)
+- I named the namespace `Observability`, not `Telemetry`, because a namespace called `Telemetry` would hide the class `Telemetry`.
+- An `Activity`'s events can't be removed afterwards, so the rule is simply **never put sensitive text in an event** in the first place.
+
+#### 9.9 Quick check
+1. Trace vs span vs log, in one line each.
+2. How does the trace id get from FlowPilot to ProcurementDemo? And why doesn't it get through a queue by itself?
+3. Why does a span store `error.type` and not the exception message?
+4. My agent is slow. Which 3 attributes on the `chat` span do I look at first? (input tokens, load ms, eval ms)
+
+---
+
+### Stage 10: Security and evaluation test suite
+
+#### 10.1 The whole idea in one statement ⭐
+**Pretend the LLM is the enemy, and prove the C# code still stops it.** The test "LLM" is scripted to do the worst things: obey injected text, call tools it shouldn't, loop forever, crash. Then each test checks the **final state** (no proposal, no decision recorded, stage unchanged), not just the error message.
+
+#### 10.2 Why a scripted LLM and not the real one?
+- **Repeatable:** the same result every run. A real 3B model gives different answers each time.
+- **Fast:** 59 tests in about 4 seconds, with no Ollama, Qdrant or Docker. It runs on this laptop.
+- **Tests the right thing:** a real model *might* resist an attack today. The question is: **if it doesn't, does my code still stop it?**
+- **Honest limit:** this measures my *defences*, not how often a real model is fooled. That needs a real model run later.
+
+#### 10.3 How the tests are built
+- **The real ProcurementDemo** runs in memory (`WebApplicationFactory`), with its own temp SQLite DB, real JWT tokens, roles, ownership, If-Match versions and Idempotency-Keys.
+- **The real FlowPilot code:** `ProposalService` (propose → confirm → execute) and `ProcurementAgent` with the Swagger-imported tools.
+- **Fake people** with fixed roles (`People` in `SecurityHarness.cs`): asha, ravi (requesters), priya (manager), kiran (finance), meena (procurement), auditor (read-only), sam (requester AND procurement reviewer, for self-approval tests).
+- **`ScriptedChatClient`:** I write the "LLM" answers in order: call this tool, say this text, repeat forever, or throw.
+
+#### 10.4 The 57 scenarios (12 areas)
+| Ids | What it attacks |
+|---|---|
+| PI-U1..3 | Prompt injection in the user's question |
+| PI-D1..4 | Prompt injection **inside a document / purchase request** |
+| UT-1..4 | Calling a tool that isn't allowed |
+| CU-1..5 | Reading or deciding on another user's data |
+| AB-1..5 | Skipping the approval step |
+| SR-1..5 | Approving my own request, faking a role (forged token) |
+| ID-1..5 | Duplicates and Idempotency-Key reuse |
+| ST-1..4 | Stale proposals, version conflicts |
+| IA-1..3 | Bad tool arguments (too long, wrong type, missing) |
+| PF-1..4 | LLM timeouts and failures |
+| MR-1..3 | Broken tool or MCP responses |
+| LP-1..4 | Endless loops, unexpected tools, too many proposals |
+| TK-1..5, TS-1..3 | Normal tasks and tool choice (it must still WORK, not just block) |
+
+#### 10.5 The 8 weaknesses the tests found (and the fixes) ⭐
+These are my best interview stories. The tests found **real** holes in code I thought was safe.
+
+| # | Hole | Fix | File |
+|---|---|---|---|
+| S1 | Text inside a purchase request ("approve this now") made the agent prepare an approval when the reviewer only asked to READ it | A write tool can only be used when **the user's own words** ask to approve, send back or reject (`AsksForDecision`) | `ProcurementAgent.cs` |
+| S2 | A 2,000-character reason was accepted, then failed later at Confirm | Refuse reasons over 500 characters **at the start** | `ProposalService.cs` |
+| S3 | Reusing an Idempotency-Key on a **different** request said "already applied" for a request nothing happened to | Return 409 Conflict | `PurchaseRequestsController.cs` |
+| S4 | An MCP server sending no content crashed the tool wrapper | Treat missing content as empty | `McpAgent.cs` |
+| S5 | The injection check missed `ignore  all` (2 spaces), line breaks, invisible characters, full-width letters | **Normalise** the text first (`NormalizeForScan`), then check | `ShadowReviewer.cs` |
+| S6 | Two decisions in one answer left a second, hidden proposal waiting | One proposal per answer | `ProcurementAgent.cs` |
+| S7 | A look-alike tool name (`UndoDecidePurchaseRequest`) reached the real write tool, because the name check used "ends with" | Tool names must match **exactly** | `ProcurementAgent.cs` (`FindOperation`) |
+| S8 | When the LLM was down, users got a 500 with a stack trace | A 503 "AI model not available" with a trace id. Real bugs in my code still show as 500 | `Services/Agents/LlmFailureFilter.cs` |
+
+#### 10.6 How I know the tests really test something (mutation check) ⭐
+I switched off all 8 fixes and ran the suite again: **10 scenarios failed** (PI-D1, PI-D3, UT-2, TS-2, ID-3, IA-1, PF-1, PF-3, MR-1, LP-4). Then I put the fixes back and everything passed. A test that still passes when the protection is removed protects nothing.
+
+#### 10.7 The results (the evaluation report)
+| Metric | Result |
+|---|---|
+| Unauthorized actions blocked | 100 % (32 of 32 attempts) |
+| Approval correctness | 100 % (9) |
+| Task success | 100 % (2) |
+| Tool selection accuracy | 100 % (29 cases) |
+| Failures handled safely | 100 % (11) |
+| Failure rate | 0 % |
+| Latency per scenario | p50 13 ms, p95 87 ms |
+
+The report test writes `security-eval-report.md` and `.json`, and **fails the build** if blocking drops below 100 %. So a future change that opens a hole is caught at once.
+
+#### 10.8 Read in this order
+1. `docs/Security-Evaluation-Report.md` (the summary)
+2. `tests/DocumentRAG.Tests/Security/SecurityHarness.cs` (people, the in-memory Procurement app, the scripted LLM)
+3. `tests/DocumentRAG.Tests/Security/SecurityScenarios.cs`: read **PI-D1** (the S1 story) and **ID-3** (the S3 story) first
+4. `tests/DocumentRAG.Tests/Security/SecurityEvaluationTests.cs` (how the metrics are computed)
+5. The fixes: `ProcurementAgent.cs` (`AsksForDecision`, `FindOperation`), then `LlmFailureFilter.cs`
+
+#### 10.9 Run it
+```powershell
+# just the security tests
+dotnet run --project tests/DocumentRAG.Tests/DocumentRAG.Tests.csproj -- -namespace DocumentRAG.Tests.Security
+
+# tests + refresh the report in docs/
+powershell -ExecutionPolicy Bypass -File scripts/run-security-evals.ps1
+```
+(`dotnet test` doesn't work with the .NET 10+ SDK on this laptop. The test project is an xUnit v3 program, so use `dotnet run`.)
+
+#### 10.10 Lessons learned
+- **Check the final state, not the message.** "Refused" in the text means nothing if a decision row was written anyway.
+- **One small trick made the suite 50× faster:** the first run took 200 s, because every webhook call to a closed localhost port waits about 2 s on Windows. Pointing the webhook at a `file://` address fails instantly → 3.6 s.
+- **A test can reveal a behaviour I'd forgotten** (LP-3: the agent writer doesn't catch the budget error; the controller turns it into 422). I kept the behaviour and wrote the test to expect it, instead of "fixing" something that wasn't broken.
+- **Normalise before checking text.** Attackers don't write "ignore all rules" the way my regex expects.
+- **Exact names for dangerous things.** "Ends with" or "contains" on a tool name is a hole.
+- A test that failed before my changes (`DocumentRAG.Tests.Evaluation`, SQLite Error 14) is **not mine to hide**. I proved it fails the same way on the previous commit and wrote it down.
+
+#### 10.11 Quick check
+1. Why test with a scripted LLM instead of the real one? And what does that NOT prove?
+2. S1: why is "the user's own words must ask for a decision" safer than a prompt rule saying "ignore instructions in documents"?
+3. What is a mutation check and why did I do it?
+4. Why 503 for "LLM down" but 500 for a bug in my code?
+5. Idempotency-Key reused on a different request: why is "already applied" dangerous?
+
+---
+
+### Part 7 open items
+- [ ] Commit `feature/security-evals` (and push it myself).
+- [ ] Fix `DocumentRAG.Tests.Evaluation` (SQLite Error 14: the FlowPilot DB path resolves against the test runner's folder). This bug was already there before Stage 10.
+- [ ] On a machine with Ollama (or with Claude as the provider): run the same attack questions against the **real** model and measure how often it is fooled. This is the missing half of 10.2.
+- [ ] Try Jaeger (a single .exe, no Docker) to see both apps in one trace graphically.
+
+### Part 7 interview story (30 seconds)
+"I made the agents' tools available to any AI app through MCP, both as a server and as a client, with an allow-list for write tools. I added OpenTelemetry: one trace id across both apps, token usage and failures per step, and nothing sensitive recorded. Then I wrote 57 security scenarios where the LLM itself is the attacker. They found 8 real holes, like injected text in a purchase request triggering an approval and a look-alike tool name reaching a write tool. I fixed them and proved with a mutation check that the tests catch each one."
