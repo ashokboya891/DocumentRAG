@@ -5,6 +5,7 @@ using DocumentRAG.Models.Options;
 using DocumentRAG.Services;
 using DocumentRAG.Services.Agents;
 using DocumentRAG.Services.FlowPilot;
+using DocumentRAG.Services.Mcp;
 using DocumentRAG.Services.Interfaces;
 using DocumentRAG.Services.SemanticKernel;
 using Microsoft.SemanticKernel;
@@ -163,6 +164,9 @@ try
     // ---------------- FlowPilot-lite: JWT login + the Procurement app integration ----------------
     builder.Services.AddFlowPilot(builder.Configuration, builder.Environment);
 
+    // ---------------- MCP (Stage 8): server at /mcp + client for external MCP servers ----------------
+    builder.Services.AddDocumentMcp(builder.Configuration);
+
     // ---------------- Latency ----------------
     builder.Services.AddMemoryCache();
     builder.Services.AddSingleton<SearchResponseCache>();
@@ -214,6 +218,7 @@ try
     app.UseAuthorization();
 
     app.MapControllers();
+    app.MapDocumentMcp();
 
     app.MapHealthChecks("/health", new HealthCheckOptions
     {

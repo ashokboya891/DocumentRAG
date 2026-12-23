@@ -459,3 +459,32 @@ POST {{host}}/agents/react
 Content-Type: application/json
 
 { "question": "" }
+
+
+### =============== 11. MCP (Stage 8, docs/MCP-Guide.md) ===============
+### The MCP server itself is at {{host}}/mcp: connect a host to it, e.g.
+###   claude mcp add --transport http documentrag http://localhost:5017/mcp
+### or try it with: npx @modelcontextprotocol/inspector
+
+### 11.1 MCP server: raw JSON-RPC tools/list (stateless, so no initialize needed for a quick look)
+POST {{host}}/mcp
+Content-Type: application/json
+Accept: application/json, text/event-stream
+
+{ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }
+
+### 11.2 MCP server: raw tools/call
+POST {{host}}/mcp
+Content-Type: application/json
+Accept: application/json, text/event-stream
+
+{ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "search_documents", "arguments": { "query": "mileage reimbursement rate personal car" } } }
+
+### 11.3 MCP client: configured servers, their tools, allowed or blocked and why
+GET {{host}}/agents/mcp/servers
+
+### 11.4 MCP client agent: uses the filesystem server's tools next to our own
+POST {{host}}/agents/mcp
+Content-Type: application/json
+
+{ "question": "Which files are in the allowed folder? Then tell me what the travel policy says about hotel stays." }

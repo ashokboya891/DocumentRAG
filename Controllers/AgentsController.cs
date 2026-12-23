@@ -1,5 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 using DocumentRAG.Services.Agents;
+using DocumentRAG.Services.Mcp;
 using Microsoft.AspNetCore.Mvc;
 
 namespace DocumentRAG.Controllers;
@@ -194,6 +195,22 @@ public class AgentsController : ControllerBase
     /// <summary>Count, find, summarise and PROPOSE moves in the allowed folders (moves need approval).</summary>
     [HttpPost("files")]
     public async Task<ActionResult<AgentResult>> Files(AgentQuestion request, [FromServices] FileAgent agent, CancellationToken ct)
+    {
+        return await Run(() => agent.RunAsync(request.Question, ct), ct);
+    }
+
+    // ---------------- 8 MCP client: tools from external MCP servers ----------------
+
+    /// <summary>Every configured MCP server: connected or not, its tools, and which ones the agent may use.</summary>
+    [HttpGet("mcp/servers")]
+    public async Task<IActionResult> McpServers([FromServices] McpClientHub hub, CancellationToken ct)
+    {
+        return Ok(await hub.StatusAsync(ct));
+    }
+
+    /// <summary>An agent with our own tools plus the allowed tools of every connected MCP server.</summary>
+    [HttpPost("mcp")]
+    public async Task<ActionResult<AgentResult>> Mcp(AgentQuestion request, [FromServices] McpAgent agent, CancellationToken ct)
     {
         return await Run(() => agent.RunAsync(request.Question, ct), ct);
     }

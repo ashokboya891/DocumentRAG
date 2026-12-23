@@ -19,6 +19,9 @@
     <PackageReference Include="Microsoft.Extensions.AI.OpenAI" Version="10.11.0" />
     <PackageReference Include="Microsoft.SemanticKernel" Version="1.82.0" />
     <PackageReference Include="Microsoft.SemanticKernel.Plugins.OpenApi" Version="1.82.0" />
+    <!-- Stage 8: Model Context Protocol, official C# SDK (server over HTTP + client).
+         2.4.1, not 2.5: 2.5 dropped net9.0. Same Microsoft.Extensions.AI (10.11) as the rest of the app. -->
+    <PackageReference Include="ModelContextProtocol.AspNetCore" Version="2.4.1" />
     <PackageReference Include="PdfPig" Version="0.1.16" />
     <PackageReference Include="PDFtoImage" Version="5.4.0" />
     <!-- 9.x, not 10: Swashbuckle 10 brings Microsoft.OpenApi 2.x, which breaks Semantic Kernel's OpenAPI importer (tested). -->
